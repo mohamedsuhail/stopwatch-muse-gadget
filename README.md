@@ -520,7 +520,13 @@ without one the watch says "SET AN XAI KEY". It connects only for the conversati
   (`muse_audio.c`, `CONFIG_MUSE_SPEAKER_BOOST_DB` boards): a 250 Hz low cut (the small speaker
   can't play a voice's lows, which only eat its headroom), +12 dB, and a 3 ms look-ahead limiter
   at −1 dBFS whose gain eases down before a peak and back over 100 ms. The one before it jumped
-  its gain to each peak a sample at a time, and loud words crackled. When the network falls
+  its gain to each peak a sample at a time, and loud words crackled. Voice > Speaker boost picks the
+  boost: High (+12 dB) limited Gemini's voice 5-9 dB and clicked on Charm's small speaker (its samples
+  were clean: the speaker, driven that hard); Medium (+9 dB, the default) limits it 3 dB less; Off
+  drops the gain, the low cut, the boost and the limiter, and the voice goes to the SDK's speaker path
+  as it came, clean but quiet. The
+  reply's log line counts the speaker's DMA underruns (silence played because nothing new was
+  written); one at a reply's edge is normal. When the network falls
   behind and a reply runs dry, its last chunk eases out over 4 ms and the next eases back in,
   rather than clicking into silence and out again. A reply plays once 200 ms of it is buffered;
   after one has run dry, the next replies in that conversation buffer 200 ms more first, up to
