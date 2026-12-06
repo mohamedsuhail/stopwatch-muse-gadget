@@ -1953,7 +1953,7 @@ index 4d0ae64..1069f8c 100644
  }
  #endif
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index b0e45c3..afab640 100644
+index b0e45c3..c8dd8cb 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
 @@ -77,11 +77,11 @@ extern "C" {
@@ -2049,7 +2049,7 @@ index b0e45c3..afab640 100644
 +     * a spoken turn's words are in the audio, so it's the only place Muse gets
 +     * it. The hint needs no JSON escaping. */
 +    char *hinted = nullptr;
-+    if (muse_settings_speaker_on() && muse_xai_tts_configured()) {
++    if (muse_settings_speaker_on() && muse_gemini_tts_by_xai()) {
 +        static const char EMPTY[] = "\"message\":\"\"";
 +        const char *hint = SPEECH_TAG_HINT + 2;   /* without the blank line a typed message starts it with */
 +        const char *at = strstr(head, EMPTY);
@@ -2084,7 +2084,7 @@ index b0e45c3..afab640 100644
      cJSON_AddStringToObject(body, "node_id", node ? node : "");
      if (!provided) {
 +        char *hinted = nullptr;
-+        if (muse_settings_speaker_on() && muse_xai_tts_configured()) {
++        if (muse_settings_speaker_on() && muse_gemini_tts_by_xai()) {
 +            size_t n = strlen(text);
 +            hinted = static_cast<char *>(malloc(n + sizeof(SPEECH_TAG_HINT)));
 +            if (hinted) {
@@ -2313,7 +2313,7 @@ index b0e45c3..afab640 100644
 +        char clean[TEXT_MAX];
 +        size_t n = cut > a ? speakable(full + a, cut - a, clean) : 0;
 +        n = n ? take_faces(clean, n) : 0;
-+        if (n && !muse_xai_tts_configured()) {
++        if (n && !muse_gemini_tts_by_xai()) {
 +            clean[n] = '\0';
 +            n = muse_hatch_strip_tags(clean, clean, sizeof(clean), nullptr);   /* Gemini would say them */
 +        }
@@ -2360,7 +2360,7 @@ index b0e45c3..afab640 100644
 +            s_turn.silent = false;
 +            mark(M_TTS);
 +            ESP_LOGI(TAG, "speaking message %s with %s (%u chars so far%s)", m.id,
-+                     muse_xai_tts_configured() ? "xAI" : "Gemini", (unsigned)m.len, m.done ? ", complete" : "");
++                     muse_gemini_tts_by_xai() ? "xAI" : "Gemini", (unsigned)m.len, m.done ? ", complete" : "");
 +            show_reply_start(m);
 +            feed_sentences(m);
 +            return;
@@ -2430,7 +2430,7 @@ index b0e45c3..afab640 100644
 +    } else if (st == MUSE_GEMINI_TTS_FAILED || st == MUSE_GEMINI_TTS_IDLE) {
 +        /* No speech came: show the reply at reading pace instead. */
 +        have_odd = false;
-+        ESP_LOGW(TAG, "no speech from %s; showing the reply", muse_xai_tts_configured() ? "xAI" : "Gemini");
++        ESP_LOGW(TAG, "no speech from %s; showing the reply", muse_gemini_tts_by_xai() ? "xAI" : "Gemini");
 +        s_turn.gemini = false;
 +        s_turn.silent = true;
 +        m.pcm_start = s_turn.pcm_out;
@@ -2777,10 +2777,10 @@ index 0000000..7ec81fb
 +bool muse_echo_feed(muse_echo_t *e, float spk_db, float mic_db, bool mic_clipped);
 diff --git a/esp32/components/muse/muse_gemini_tts.c b/esp32/components/muse/muse_gemini_tts.c
 new file mode 100644
-index 0000000..184517e
+index 0000000..c8073ee
 --- /dev/null
 +++ b/esp32/components/muse/muse_gemini_tts.c
-@@ -0,0 +1,871 @@
+@@ -0,0 +1,886 @@
 +#include "muse_gemini_tts.h"
 +
 +#include <math.h>
@@ -2805,6 +2805,7 @@ index 0000000..184517e
 +#include "muse_wifi.h"
 +#include "muse_xai_tts.h"
 +#include "muse_live.h"
++#include "muse_resample.h"
 +#include "nvs.h"
 +
 +static const char *TAG = "muse_gemini_tts";
@@ -2882,6 +2883,7 @@ index 0000000..184517e
 +    uint32_t pos;
 +    int16_t x0, h1, h2;
 +    int primed;
++    muse_resample_t rs;                      /* 24 kHz, as it always comes: the proper low-pass (muse_resample.h) */
 +    uint8_t odd;
 +    bool have_odd;
 +} r;
@@ -3143,7 +3145,8 @@ index 0000000..184517e
 +    }
 +}
 +
-+/* One input sample: a [1 2 1]/4 low-pass, then linear interpolation down to 16 kHz. */
++/* One input sample at another rate: a [1 2 1]/4 low-pass, then linear interpolation down to 16 kHz.
++ * 24 kHz goes through muse_resample instead: this one lets the highs fold back, a crackle on s and t. */
 +static size_t resample_one(int16_t x, int16_t *out)
 +{
 +    int32_t y = ((int32_t)r.h2 + 2 * r.h1 + x) / 4;   /* centred on h1 */
@@ -3187,6 +3190,8 @@ index 0000000..184517e
 +        r.have_odd = false;
 +        if (rate == MUSE_GEMINI_TTS_RATE) {
 +            out[n++] = x;
++        } else if (rate == 24000 && MUSE_GEMINI_TTS_RATE == 16000) {
++            n += muse_resample_24k_16k(&r.rs, &x, 1, out + n);
 +        } else {
 +            n += resample_one(x, out + n);
 +        }
@@ -3548,10 +3553,19 @@ index 0000000..184517e
 +
 +/* --- API ------------------------------------------------------------------------------ */
 +
++bool muse_gemini_tts_by_xai(void)
++{
++    if (!muse_xai_tts_configured()) {
++        return false;
++    }
++    load_key();
++    return muse_live_voice() != MUSE_RESPONDER_GEMINI || !s_key[0];   /* xAI stands in without a Gemini key */
++}
++
 +/*
-+ * With an xAI key stored, replies go to muse_xai_tts.c instead: no daily
-+ * quota there. Picked per reply at begin(), so a key set mid-reply doesn't
-+ * split one.
++ * With xAI the chosen voice (muse_gemini_tts_by_xai), replies go to
++ * muse_xai_tts.c instead. Picked per reply at begin(), so a change mid-reply
++ * doesn't split one.
 + */
 +static bool s_xai;
 +
@@ -3577,7 +3591,7 @@ index 0000000..184517e
 +    if (muse_live_active()) {
 +        return;   /* a live conversation speaks for itself */
 +    }
-+    if (muse_xai_tts_configured()) {
++    if (muse_gemini_tts_by_xai()) {
 +        muse_xai_tts_warm();
 +        return;
 +    }
@@ -3590,7 +3604,8 @@ index 0000000..184517e
 +
 +bool muse_gemini_tts_begin(StreamBufferHandle_t out)
 +{
-+    s_xai = muse_xai_tts_configured();
++    s_xai = muse_gemini_tts_by_xai();
++    ESP_LOGI(TAG, "speaking with %s's voice", s_xai ? "xAI" : "Gemini");
 +    if (s_xai) {
 +        return muse_xai_tts_begin(out);
 +    }
@@ -3654,10 +3669,10 @@ index 0000000..184517e
 +}
 diff --git a/esp32/components/muse/muse_gemini_tts.h b/esp32/components/muse/muse_gemini_tts.h
 new file mode 100644
-index 0000000..f8ece3b
+index 0000000..18f47d2
 --- /dev/null
 +++ b/esp32/components/muse/muse_gemini_tts.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,71 @@
 +#pragma once
 +
 +#include <stdbool.h>
@@ -3700,6 +3715,11 @@ index 0000000..f8ece3b
 +
 +/* A key is stored. */
 +bool muse_gemini_tts_configured(void);
++
++/* Whose voice reads replies and Muse's late answers: the one the Voice page picks
++ * (muse_live_voice()), so Gemini's when Gemini is chosen and its key is stored; xAI's
++ * otherwise, when its key is stored. */
++bool muse_gemini_tts_by_xai(void);
 +
 +/* The stored Gemini key, for muse_live.c: false if there's none. Never log it. */
 +bool muse_gemini_tts_key(char *out, size_t cap);
@@ -3894,10 +3914,10 @@ index 951b8b3..4cccf80 100644
          if (!strcmp(name, modes[m])) {
 diff --git a/esp32/components/muse/muse_live.c b/esp32/components/muse/muse_live.c
 new file mode 100644
-index 0000000..9c6f1d0
+index 0000000..6d896c6
 --- /dev/null
 +++ b/esp32/components/muse/muse_live.c
-@@ -0,0 +1,2683 @@
+@@ -0,0 +1,2703 @@
 +#include "muse_live.h"
 +
 +#include <math.h>
@@ -4100,6 +4120,8 @@ index 0000000..9c6f1d0
 +#define WARM_AGAIN_US (5 * 60 * 1000000LL)
 +static _Atomic uint32_t s_played;         /* reply bytes the voice task has taken from the speaker buffer */
 +static char *_Atomic s_typed;             /* ">live_ask=...": a question typed into the open conversation (testing) */
++static bool ensure_task(void);
++static char *_Atomic s_bench_answer;      /* ">live_announce=...": as if Muse got back with no conversation on (testing) */
 +static _Atomic int64_t s_inject_us;       /* ">mic=...": audio fed in place of the mic, last at (testing) */
 +#define INJECT_HOLD_US 400000             /* the real mic stays out this long after the last piece */
 +static _Atomic int s_beat_at;             /* muse_live_beat(): the voice loop's step, and when */
@@ -4395,6 +4417,17 @@ index 0000000..9c6f1d0
 +        int ms = atoi(line + 16);
 +        s_handoff_us = ms > 0 ? ms * 1000LL : HANDOFF_US;
 +        printf("@live_handoff_ms %lld\n", (long long)(s_handoff_us / 1000));
++        fflush(stdout);
++        return true;
++    }
++    if (strncmp(line, "live_announce=", 14) == 0) {
++        /* For testing the read-out after a conversation: as if a handed-off answer came back now. */
++        free(atomic_exchange(&s_bench_answer, strdup(line + 14)));
++        bool ok = ensure_task();
++        if (ok) {
++            xTaskNotifyGive(s_task);
++        }
++        printf(ok ? "@live_announce ok\n" : "@live_announce no task\n");
 +        fflush(stdout);
 +        return true;
 +    }
@@ -6342,6 +6375,13 @@ index 0000000..9c6f1d0
 +            if (s_ask.active) {
 +                muse_frames();
 +            }
++            char *bench = s_deliver.text && !s_deliver.pending ? atomic_exchange(&s_bench_answer, NULL) : NULL;
++            if (bench) {
++                strlcpy(s_deliver.text, bench, ANSWER_MAX);
++                free(bench);
++                s_deliver.error = false;
++                s_deliver.handed = s_deliver.pending = true;
++            }
 +            if (s_deliver.pending) {
 +                idle_deliver();   /* a handed-off answer, with nobody to say it: read out */
 +            }
@@ -6840,7 +6880,7 @@ index 0000000..bb0f2e6
 +/* The arc's level, 0..1: the last 100 ms, 6 dB over the room to 31 dB over it. */
 +float muse_near_level(const muse_near_t *n);
 diff --git a/esp32/components/muse/muse_pixel.h b/esp32/components/muse/muse_pixel.h
-index 1478814..f145926 100644
+index 1478814..c37a6d1 100644
 --- a/esp32/components/muse/muse_pixel.h
 +++ b/esp32/components/muse/muse_pixel.h
 @@ -40,6 +40,8 @@ typedef struct {
@@ -6856,7 +6896,7 @@ index 1478814..f145926 100644
  uint16_t muse_pixel_cell_rgb565(int x, int y);
  #endif
  
-+/* When one clip last changed into another (on the pose's clock), or -1: the UI's poof. */
++/* When one clip last changed into another (on the pose's clock), or -1. */
 +float muse_pixel_switched_at(void);
 +
  /* Size (square, in screen pixels) muse_pixel_scale() blows the grid up to. */
@@ -6877,65 +6917,93 @@ index 1478814..f145926 100644
 +int muse_pixel_dirty(int *x1, int *y1, int *x2, int *y2);
 diff --git a/esp32/components/muse/muse_resample.c b/esp32/components/muse/muse_resample.c
 new file mode 100644
-index 0000000..6e472ca
+index 0000000..2eb3fc7
 --- /dev/null
 +++ b/esp32/components/muse/muse_resample.c
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,58 @@
 +#include "muse_resample.h"
 +
 +#include <string.h>
++
++/* At 48 kHz (the inputs with a zero between each), a Kaiser-windowed (beta 6.5) low-pass at 7.5 kHz,
++ * times 2 for the zeros; split into its two phases, each oldest-first. An output on an input (phase 0)
++ * takes the even taps, one halfway past it (phase 1) the odd. */
++static const float COEF[2][MUSE_RESAMPLE_TAPS] = {
++    {   /* phase 0 */
++        1.910891764e-04f, -1.083874983e-04f, -4.915946633e-04f, 8.821004034e-04f, 1.459814153e-04f, -2.037773790e-03f,
++        1.871373996e-03f, 1.877828339e-03f, -5.242685878e-03f, 1.987534895e-03f, 6.780401450e-03f, -9.793532771e-03f,
++        -1.365075883e-03f, 1.659712222e-02f, -1.364153513e-02f, -1.254864769e-02f, 3.286734797e-02f, -1.197894986e-02f,
++        -4.042968135e-02f, 5.997718535e-02f, 9.074496004e-03f, -1.317774658e-01f, 1.601997632e-01f, 5.999476943e-01f,
++        4.210741247e-01f, -5.194475104e-02f, -8.594288694e-02f, 6.944939205e-02f, 5.821384285e-03f, -4.435228434e-02f,
++        2.339034690e-02f, 1.396969238e-02f, -2.380960752e-02f, 5.608122129e-03f, 1.202267757e-02f, -1.097891432e-02f,
++        -9.686526175e-04f, 7.428055042e-03f, -3.817567825e-03f, -2.164599995e-03f, 3.421260716e-03f, -7.301134815e-04f,
++        -1.382748222e-03f, 1.082649588e-03f, 7.880379645e-05f, -4.720559742e-04f, 1.736514300e-04f, 5.943325335e-05f,
++    },
++    {   /* phase 1 */
++        5.943325335e-05f, 1.736514300e-04f, -4.720559742e-04f, 7.880379645e-05f, 1.082649588e-03f, -1.382748222e-03f,
++        -7.301134815e-04f, 3.421260716e-03f, -2.164599995e-03f, -3.817567825e-03f, 7.428055042e-03f, -9.686526175e-04f,
++        -1.097891432e-02f, 1.202267757e-02f, 5.608122129e-03f, -2.380960752e-02f, 1.396969238e-02f, 2.339034690e-02f,
++        -4.435228434e-02f, 5.821384285e-03f, 6.944939205e-02f, -8.594288694e-02f, -5.194475104e-02f, 4.210741247e-01f,
++        5.999476943e-01f, 1.601997632e-01f, -1.317774658e-01f, 9.074496004e-03f, 5.997718535e-02f, -4.042968135e-02f,
++        -1.197894986e-02f, 3.286734797e-02f, -1.254864769e-02f, -1.364153513e-02f, 1.659712222e-02f, -1.365075883e-03f,
++        -9.793532771e-03f, 6.780401450e-03f, 1.987534895e-03f, -5.242685878e-03f, 1.877828339e-03f, 1.871373996e-03f,
++        -2.037773790e-03f, 1.459814153e-04f, 8.821004034e-04f, -4.915946633e-04f, -1.083874983e-04f, 1.910891764e-04f,
++    },
++};
 +
 +void muse_resample_init(muse_resample_t *r)
 +{
 +    memset(r, 0, sizeof(*r));
 +}
 +
++static int16_t dot(const float *x, const float *c)
++{
++    float y = 0;
++    for (int j = 0; j < MUSE_RESAMPLE_TAPS; j++) {
++        y += x[j] * c[j];
++    }
++    return (int16_t)(y > 32767.0f ? 32767.0f : y < -32768.0f ? -32768.0f : y);
++}
++
 +size_t muse_resample_24k_16k(muse_resample_t *r, const int16_t *in, size_t n, int16_t *out)
 +{
 +    size_t o = 0;
 +    for (size_t i = 0; i < n; i++) {
-+        /* (1 2 1)/4 low-pass, centred one sample back */
-+        int32_t f = ((int32_t)r->in[0] + 2 * r->in[1] + in[i]) / 4;
-+        r->in[0] = r->in[1];
-+        r->in[1] = in[i];
-+        r->hist[0] = r->hist[1];
-+        r->hist[1] = (int16_t)f;
-+        if (++r->seen < 2) {
-+            continue;
++        r->hist[r->pos] = r->hist[r->pos + MUSE_RESAMPLE_TAPS] = in[i];
++        r->pos = (r->pos + 1) % MUSE_RESAMPLE_TAPS;
++        /* hist[pos .. pos+TAPS-1]: the last TAPS inputs, oldest first */
++        if (r->mod3 < 2) {
++            out[o++] = dot(r->hist + r->pos, COEF[r->mod3]);
 +        }
-+        /* Outputs fall every 1.5 inputs: at phase 0 on a sample, at phase 3 (out of 6) halfway between. */
-+        while (r->phase < 6) {
-+            int32_t a = r->hist[0], b = r->hist[1];
-+            out[o++] = (int16_t)(a + (b - a) * (int32_t)r->phase / 6);
-+            r->phase += 9;   /* 1.5 inputs, in sixths */
-+        }
-+        r->phase -= 6;
++        r->mod3 = (r->mod3 + 1) % 3;
 +    }
 +    return o;
 +}
 diff --git a/esp32/components/muse/muse_resample.h b/esp32/components/muse/muse_resample.h
 new file mode 100644
-index 0000000..a11b1eb
+index 0000000..b7855a6
 --- /dev/null
 +++ b/esp32/components/muse/muse_resample.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +/*
 + * 24 kHz to 16 kHz, for speech that comes at 24 kHz (Gemini's live voice) and
-+ * a speaker that plays 16 kHz. Every three samples in make two out: a short
-+ * low-pass first (what's over 8 kHz would fold back as hiss), then linear
-+ * interpolation at the new spacing. It keeps two samples between calls, so a
-+ * stream can be fed in pieces of any length.
++ * a speaker that plays 16 kHz. Every three samples in make two out, through a
++ * 96-tap low-pass (polyphase, 48 taps an output): flat to 6 kHz, -1 dB at 7,
++ * 56 dB down by 8.5 kHz. What's over 8 kHz can't be played at 16 kHz and would
++ * otherwise fold back into 4-8 kHz: Gemini's s, t and ch, crackling. It keeps
++ * the last 48 samples between calls, so a stream can be fed in pieces of any length.
 + */
 +#pragma once
 +
 +#include <stddef.h>
 +#include <stdint.h>
 +
++#define MUSE_RESAMPLE_TAPS 48   /* a phase's */
++
 +typedef struct {
-+    int16_t hist[2];   /* the last two filtered inputs */
-+    int16_t in[2];     /* the last two raw inputs, for the filter */
-+    uint32_t phase;    /* where the next output falls past hist[0], in sixths of an input sample */
-+    size_t seen;       /* inputs so far */
++    float hist[2 * MUSE_RESAMPLE_TAPS];   /* the last inputs, twice over: a window is always in one piece */
++    uint32_t pos;                         /* where the next input goes, 0..TAPS-1 */
++    uint32_t mod3;                        /* inputs so far, mod 3: an output after the 1st and 2nd of each 3 */
 +} muse_resample_t;
 +
 +void muse_resample_init(muse_resample_t *r);
@@ -7440,7 +7508,7 @@ index e654312..6c8b1a5 100644
 +void muse_state_set_muse_busy(bool busy);
 +bool muse_state_muse_busy(void);
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index abfd824..b673472 100644
+index abfd824..c13e910 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -39,6 +39,7 @@
@@ -7650,7 +7718,7 @@ index abfd824..b673472 100644
  #if CONFIG_MUSE_CJK_FONT_NOTO
  LV_FONT_DECLARE(muse_font_cjk_noto_16)
  #define CJK_FONT muse_font_cjk_noto_16
-@@ -1096,22 +1220,221 @@ static const lv_font_t *latin_caption_font(void)
+@@ -1096,22 +1220,174 @@ static const lv_font_t *latin_caption_font(void)
  #endif
  }
  #endif
@@ -7733,57 +7801,6 @@ index abfd824..b673472 100644
 +    }
 +}
 +
-+/* A clip changing into another goes through a poof: a white ring flashing out from the
-+ * character with sparkles flying, over POOF_S (Mobot's puff of magic smoke, without the smoke:
-+ * LVGL circles, nothing stored), over the clips' own three-frame fade. */
-+#define POOF_S 0.3f
-+#define POOF_R0 40
-+#define POOF_R1 150
-+#define POOF_SPARKS 8
-+#define POOF_SPARK_PX 6
-+static lv_obj_t *s_poof_ring, *s_poof_sparks[POOF_SPARKS];
-+static float s_poof_t0 = -1;
-+static int s_poof_cx, s_poof_cy;   /* the character's middle */
-+
-+static void poof_tick(float now)
-+{
-+    if (!s_poof_ring) {
-+        return;
-+    }
-+    float at = muse_pixel_switched_at();
-+    if (at >= 0 && at > s_poof_t0) {
-+        s_poof_t0 = at;   /* a new change: from the start */
-+    }
-+    float p = s_poof_t0 >= 0 ? (now - s_poof_t0) / POOF_S : 2;
-+    bool on = p >= 0 && p < 1;
-+    if (on == lv_obj_has_flag(s_poof_ring, LV_OBJ_FLAG_HIDDEN)) {
-+        lv_obj_set_flag(s_poof_ring, LV_OBJ_FLAG_HIDDEN, !on);
-+        for (int i = 0; i < POOF_SPARKS; i++) {
-+            lv_obj_set_flag(s_poof_sparks[i], LV_OBJ_FLAG_HIDDEN, !on);
-+        }
-+    }
-+    if (!on) {
-+        return;
-+    }
-+    float e = 1 - (1 - p) * (1 - p);   /* fast out, then slowing */
-+    int r = POOF_R0 + (int)((POOF_R1 - POOF_R0) * e);
-+    lv_obj_set_size(s_poof_ring, 2 * r, 2 * r);
-+    lv_obj_set_pos(s_poof_ring, s_poof_cx - r, s_poof_cy - r);
-+    lv_obj_set_style_border_width(s_poof_ring, 6 - (int)(4 * p), 0);
-+    lv_obj_set_style_border_opa(s_poof_ring, (lv_opa_t)(LV_OPA_COVER * (1 - p)), 0);
-+    for (int i = 0; i < POOF_SPARKS; i++) {
-+        float t = 2 * (float)M_PI * i / POOF_SPARKS + 0.4f;
-+        int rs = r + 12;
-+        lv_obj_set_pos(s_poof_sparks[i], s_poof_cx + (int)(rs * cosf(t)) - POOF_SPARK_PX / 2,
-+                       s_poof_cy + (int)(rs * sinf(t)) - POOF_SPARK_PX / 2);
-+        lv_obj_set_style_bg_opa(s_poof_sparks[i], (lv_opa_t)(LV_OPA_COVER * (1 - p)), 0);
-+    }
-+}
- 
--/* unscii-16 for captions and replies; with CONFIG_MUSE_CJK_FONT, a copy that
-- * falls back to Unifont's 16x16 CJK, the same cell, for what unscii lacks.
-- * With CONFIG_MUSE_EMOJI, the last fallback is the emoji, 16 px images two
-- * cells wide. */
 +static const lv_image_dsc_t *logo_of(muse_responder_t who)
 +{
 +    return &s_logo_dsc[who == MUSE_RESPONDER_MUSE ? 1 : who == MUSE_RESPONDER_GEMINI ? 2 : 0];
@@ -7858,7 +7875,11 @@ index abfd824..b673472 100644
 +    }
 +}
 +#endif
-+
+ 
+-/* unscii-16 for captions and replies; with CONFIG_MUSE_CJK_FONT, a copy that
+- * falls back to Unifont's 16x16 CJK, the same cell, for what unscii lacks.
+- * With CONFIG_MUSE_EMOJI, the last fallback is the emoji, 16 px images two
+- * cells wide. */
 +/* Montserrat 20 for captions and replies, easier to read than a pixel font.
 + * What it lacks (accents, symbols) comes from unscii-16, and with
 + * CONFIG_MUSE_CJK_FONT, CJK from Unifont after that. With CONFIG_MUSE_EMOJI,
@@ -7881,7 +7902,7 @@ index abfd824..b673472 100644
  #if CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_EMOJI
          static lv_font_t cjk;   /* and a copy of that for accented letters and emoji among CJK */
          cjk = CJK_FONT;
-@@ -1120,14 +1443,13 @@ static const lv_font_t *caption_font(void)
+@@ -1120,14 +1396,13 @@ static const lv_font_t *caption_font(void)
  #else
          cjk.fallback = &muse_font_emoji_16;
  #endif
@@ -7899,7 +7920,7 @@ index abfd824..b673472 100644
  }
  
  /* The small screen's caption band: two lines of unscii-8, as replies are paged
-@@ -1392,16 +1714,27 @@ static void set_answer(int which)
+@@ -1392,16 +1667,27 @@ static void set_answer(int which)
      }
      s_face_bg_reply = l != NULL;   /* a reply's text reads on black, not over the picture */
      face_bg_visibility();
@@ -7931,7 +7952,7 @@ index abfd824..b673472 100644
  }
  
  /* Whether a reply `w` px wide fits across the screen `y` px from the centre. */
-@@ -1414,10 +1747,15 @@ static bool fits_across(int w, int y, int ring_in)
+@@ -1414,10 +1700,15 @@ static bool fits_across(int w, int y, int ring_in)
      return w * w / 4 + y * y <= r * r;
  }
  
@@ -7948,7 +7969,7 @@ index abfd824..b673472 100644
      if (muse_board->round) {
          int r = ring_in - 6;
          int chord = w / 2 < r ? (int)sqrtf((float)(r * r - w * w / 4)) : 0;
-@@ -1509,13 +1847,15 @@ static void layout_read(int size)
+@@ -1509,13 +1800,15 @@ static void layout_read(int size)
          l->scale = s_w >= 400 && !muse_board->rim_controls ? 2 : 1;
      }
      int ring_in = s_ring_in, top = s_read_top;
@@ -7966,7 +7987,7 @@ index abfd824..b673472 100644
  #if CONFIG_MUSE_BOARD_WXM_WG1200
      max_cols = s_w / cw;   /* columns of its widest letter: the page fills the screen's width */
  #endif
-@@ -1525,10 +1865,15 @@ static void layout_read(int size)
+@@ -1525,10 +1818,15 @@ static void layout_read(int size)
          while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
              n--;
          }
@@ -7983,7 +8004,7 @@ index abfd824..b673472 100644
      /* Centre the reading area between the avatar and the round bezel. */
      int available = reply_bottom(l->w, ring_in) - top;
      l->top = top + (available - l->h) / 2;
-@@ -1585,6 +1930,27 @@ static void build_answer(lv_obj_t *face, int ring_in)
+@@ -1585,6 +1883,27 @@ static void build_answer(lv_obj_t *face, int ring_in)
      art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * MINI_CELL_PX;
      s_read_top = (art_bottom > spk_y + spk_r ? art_bottom : spk_y + spk_r) + 8;
      layout_read(muse_settings_text_size());
@@ -8011,7 +8032,7 @@ index abfd824..b673472 100644
      ESP_LOGI(TAG, "reply pages: %d x %d heard", s_answers[ANSWER_HEARD].cols, s_answers[ANSWER_HEARD].lines);
  
      s_reply_lbl = make_label(face, font, COLOR_CAPTION);
-@@ -1598,6 +1964,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
+@@ -1598,6 +1917,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
      lv_obj_align(s_review_position, LV_ALIGN_BOTTOM_MID, 0, -30);
      lv_obj_add_flag(s_review_position, LV_OBJ_FLAG_HIDDEN);
  #endif
@@ -8019,7 +8040,7 @@ index abfd824..b673472 100644
  
      if (muse_board->touch && !muse_board->rim_controls && !s_home) {
          build_speaker(face, spk_x, spk_y);
-@@ -1607,7 +1974,9 @@ static void build_answer(lv_obj_t *face, int ring_in)
+@@ -1607,7 +1927,9 @@ static void build_answer(lv_obj_t *face, int ring_in)
       * the home those stay hidden; set_answer() hides its chrome instead. */
      lv_obj_update_layout(face);
      if (!s_home) {
@@ -8030,7 +8051,7 @@ index abfd824..b673472 100644
          s_answers[ANSWER_READ].hides[1] = s_name_lbl;   /* the reply takes the top too */
      }
      add_hides(&s_answers[ANSWER_READ], 2);
-@@ -1631,7 +2000,9 @@ static void on_ring_draw(lv_event_t *e)
+@@ -1631,7 +1953,9 @@ static void on_ring_draw(lv_event_t *e)
      int32_t cx = (c.x1 + c.x2) / 2;
      int32_t cy = (c.y1 + c.y2) / 2;
      int32_t out = lv_area_get_width(&c) / 2 + 1;                                     /* with antialiasing */
@@ -8041,7 +8062,7 @@ index abfd824..b673472 100644
      lv_event_stop_processing(e);
      for (int32_t y = LV_MAX(clip.y1, cy - out); y <= LV_MIN(clip.y2, cy + out); y += RING_SLAB_ROWS) {
          int32_t y2 = LV_MIN(y + RING_SLAB_ROWS - 1, clip.y2);
-@@ -1652,6 +2023,26 @@ static void on_ring_draw(lv_event_t *e)
+@@ -1652,6 +1976,26 @@ static void on_ring_draw(lv_event_t *e)
      layer->_clip_area = clip;
  }
  
@@ -8068,7 +8089,7 @@ index abfd824..b673472 100644
  /* The long layout's caption font, for the pager (muse_chat_set_caption_px):
   * LVGL measures a label's lines the same way, and its built-in fonts are
   * read-only, so this is safe off the LVGL task. */
-@@ -2038,7 +2429,7 @@ static void build_screen(void)
+@@ -2038,7 +2382,7 @@ static void build_screen(void)
       * whose blank bottom rows can tuck in behind the meter.
       */
      int ring_in = (s_w < s_h ? s_w : s_h) / 2 - 10;   /* the ring's inner edge */
@@ -8077,7 +8098,7 @@ index abfd824..b673472 100644
      int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
      if (muse_board->round) {
          cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
-@@ -2047,6 +2438,14 @@ static void build_screen(void)
+@@ -2047,6 +2391,14 @@ static void build_screen(void)
      int meter_y = cap_top - 6 - METER_SEG_PX / 2;
      int art_bottom = meter_y - METER_SEG_PX / 2 - 4;
      s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
@@ -8092,35 +8113,16 @@ index abfd824..b673472 100644
      if (s_home) {
          s_big_y = s_hg.muse_y;
      }
-@@ -2074,6 +2473,27 @@ static void build_screen(void)
+@@ -2074,6 +2426,8 @@ static void build_screen(void)
      if (muse_board->touch && muse_board->audio_init && !s_home) {   /* not on the v1.0 home: see build_screen's face */
          lv_obj_add_event_cb(s_canvas, on_volume_swipe, LV_EVENT_ALL, NULL);
      }
 +    if (!s_small && muse_board->live_talk) {
-+        /* The poof, over the character (made after the canvas, so it draws over it). */
-+        s_poof_cx = s_w / 2;
-+        s_poof_cy = s_h / 2 + s_big_y;
-+        s_poof_ring = lv_obj_create(face);
-+        lv_obj_remove_style_all(s_poof_ring);
-+        lv_obj_set_style_radius(s_poof_ring, LV_RADIUS_CIRCLE, 0);
-+        lv_obj_set_style_border_color(s_poof_ring, lv_color_white(), 0);
-+        lv_obj_set_style_border_width(s_poof_ring, 6, 0);
-+        lv_obj_remove_flag(s_poof_ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-+        lv_obj_add_flag(s_poof_ring, LV_OBJ_FLAG_HIDDEN);
-+        for (int i = 0; i < POOF_SPARKS; i++) {
-+            s_poof_sparks[i] = lv_obj_create(face);
-+            lv_obj_remove_style_all(s_poof_sparks[i]);
-+            lv_obj_set_size(s_poof_sparks[i], POOF_SPARK_PX, POOF_SPARK_PX);
-+            lv_obj_set_style_radius(s_poof_sparks[i], LV_RADIUS_CIRCLE, 0);
-+            lv_obj_set_style_bg_color(s_poof_sparks[i], lv_color_white(), 0);
-+            lv_obj_remove_flag(s_poof_sparks[i], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-+            lv_obj_add_flag(s_poof_sparks[i], LV_OBJ_FLAG_HIDDEN);
-+        }
 +    }
      if (s_ring) {
          /* The canvas's black corners reach the bezel; keep the ring on top. */
          lv_obj_move_foreground(s_ring);
-@@ -2101,28 +2521,35 @@ static void build_screen(void)
+@@ -2101,28 +2455,35 @@ static void build_screen(void)
  #endif
      s_power_lbl = make_label(status, &lv_font_unscii_8, COLOR_DIM);
      lv_obj_set_flag(status, LV_OBJ_FLAG_HIDDEN, s_home);   /* the home's battery stands in */
@@ -8163,7 +8165,7 @@ index abfd824..b673472 100644
          lv_label_set_long_mode(s_state_lbl, LV_LABEL_LONG_MODE_DOTS);
          lv_label_set_long_mode(s_name_lbl, LV_LABEL_LONG_MODE_DOTS);
      }
-@@ -2239,11 +2666,53 @@ static void build_screen(void)
+@@ -2239,11 +2600,53 @@ static void build_screen(void)
          return;
      }
      /* Fixed height: a longer caption ends in dots rather than growing into the ring. */
@@ -8218,7 +8220,7 @@ index abfd824..b673472 100644
      /* Chunky level meter. */
      int span = METER_SEGS * (METER_SEG_PX + METER_GAP_PX) - METER_GAP_PX;
      for (int i = 0; i < METER_SEGS; i++) {
-@@ -2251,6 +2720,7 @@ static void build_screen(void)
+@@ -2251,6 +2654,7 @@ static void build_screen(void)
          lv_obj_remove_style_all(seg);
          lv_obj_remove_flag(seg, LV_OBJ_FLAG_SCROLLABLE);
          lv_obj_set_size(seg, METER_SEG_PX, METER_SEG_PX);
@@ -8226,7 +8228,7 @@ index abfd824..b673472 100644
          lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
          muse_theme_set_style_bg_color(seg, lv_color_hex(COLOR_METER_OFF), 0);
          int x = -span / 2 + i * (METER_SEG_PX + METER_GAP_PX) + METER_SEG_PX / 2;
-@@ -2265,6 +2735,9 @@ static void build_screen(void)
+@@ -2265,6 +2669,9 @@ static void build_screen(void)
  static void on_cover_event(lv_event_t *e)
  {
      if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
@@ -8236,7 +8238,7 @@ index abfd824..b673472 100644
          /* Wake on touch; keep the (now clear) cover until release so the tap
           * doesn't land on whatever is underneath. */
          muse_state_set_asleep(false);
-@@ -2708,9 +3181,35 @@ static void update_control_hints(muse_mode_t mode)
+@@ -2708,9 +3115,35 @@ static void update_control_hints(muse_mode_t mode)
      /* Don't obscure settings rows/keyboards with floating physical icons. */
      bool settings = s_tv && lv_tileview_get_tile_active(s_tv) != s_face;   /* Settings or Status */
      settings = settings || muse_passcode_ui_locked_face() || muse_passcode_ui_covering();   /* locked: no key hints */
@@ -8275,7 +8277,7 @@ index abfd824..b673472 100644
      static int last_mode = -1;
      if ((int)mode != last_mode) {
          /* Each rim icon in its key's color: yellow talks, blue is the speaker. */
-@@ -2791,6 +3290,7 @@ static void build_overlays(void)
+@@ -2791,6 +3224,7 @@ static void build_overlays(void)
          lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
          int dx = (int)lroundf((i - (s_ndots - 1) / 2.0f) * dg.dot_pitch);
          lv_obj_set_pos(d, s_w / 2 + dx - dg.dot_d / 2, dg.dot_cy - dg.dot_d / 2);
@@ -8283,7 +8285,7 @@ index abfd824..b673472 100644
          s_dots[i] = d;
      }
  
-@@ -2893,6 +3393,203 @@ static void build_overlays(void)
+@@ -2893,6 +3327,203 @@ static void build_overlays(void)
          muse_passcode_ui_build();
      }
  
@@ -8487,7 +8489,7 @@ index abfd824..b673472 100644
      /* BLE pairing code, or the Muse app's ask for the talk button: a centred
       * column in one typeface, the code large. The small card grows with the hint. */
      s_pair = lv_obj_create(lv_layer_top());
-@@ -3130,7 +3827,8 @@ static void update_chrome(float now)
+@@ -3130,7 +3761,8 @@ static void update_chrome(float now)
                  /* None on the Settings list either (the cards
                   * run to the bottom), nor on the locked face (its lock glyph
                   * takes their place, muse_home.c), nor while "Bench" shows. */
@@ -8497,7 +8499,7 @@ index abfd824..b673472 100644
              }
              s_shown_page = shown;
          }
-@@ -3167,6 +3865,9 @@ static void update_chrome(float now)
+@@ -3167,6 +3799,9 @@ static void update_chrome(float now)
              ESP_LOGI(TAG, "top row: muted icon %s", mute[0] ? "on" : "off");
          }
      }
@@ -8507,7 +8509,7 @@ index abfd824..b673472 100644
      s_idle_name = idle_name(w.state);
      muse_hatch_status_t h;
      muse_hatch_status(&h);
-@@ -3243,7 +3944,7 @@ static void update_chrome(float now)
+@@ -3243,7 +3878,7 @@ static void update_chrome(float now)
       * read layout unhides it on the way out. A narrow screen gets the hex tail
       * on its own, which is the part that differs between two of them, rather
       * than a head that ends in dots before it gets there. */
@@ -8516,7 +8518,7 @@ index abfd824..b673472 100644
      int name_cw = lv_font_get_glyph_width(name_font, 'M', ' ');
      const char *shown = paired ? "" : b.name;
  #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
-@@ -3405,7 +4106,8 @@ static void update_chrome(float now)
+@@ -3405,7 +4040,8 @@ static void update_chrome(float now)
      if (upd ? !ask : (let_go || (!b.passkey && !confirm))) {
          set_pair_ok(PAIR_OK_NONE);   /* (an update that isn't asking, or a passkey on the card) */
      }
@@ -8526,7 +8528,7 @@ index abfd824..b673472 100644
      sync_card();   /* the subtitle band and the call's controls go at once */
      /* The confirm press counts only while the card is on show: drawn, not under the video view
       * (it writes the panel past LVGL) or a subtitle band, the screen lit. */
-@@ -3417,9 +4119,22 @@ static void update_chrome(float now)
+@@ -3417,9 +4053,22 @@ static void update_chrome(float now)
      covered |= muse_subs_band_drawn();
  #endif
      atomic_store(&s_ask_shown, ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
@@ -8550,7 +8552,7 @@ index abfd824..b673472 100644
  
      bool speaker = muse_settings_speaker_on();   /* also set from settings, the phone and serial */
      if (s_speaker && (int)speaker != s_shown_speaker) {
-@@ -3521,6 +4236,57 @@ static void update_power(float now)
+@@ -3521,6 +4170,57 @@ static void update_power(float now)
          lv_obj_set_style_text_font(s_power_lbl, muse_lang_label_font(buf, &lv_font_unscii_8), 0);
          lv_label_set_text(s_power_lbl, buf);
      }
@@ -8608,7 +8610,7 @@ index abfd824..b673472 100644
  }
  
  /* An avatar without a working pose keeps THINKING's accent. */
-@@ -3587,9 +4353,10 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3587,9 +4287,10 @@ static void update_status(muse_mode_t mode, float now)
  #endif
  
      if (name != s_shown_name) {
@@ -8622,7 +8624,7 @@ index abfd824..b673472 100644
          lv_obj_set_style_text_font(s_state_lbl, font, 0);
          if (s_small) {
              /* The compact cell's 1 px letter gap, unless it would make the
-@@ -3602,9 +4369,14 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3602,9 +4303,14 @@ static void update_status(muse_mode_t mode, float now)
          s_shown_name = name;
      }
      if ((int)mode != s_shown_state || accent != s_shown_status_accent) {
@@ -8639,7 +8641,7 @@ index abfd824..b673472 100644
          } else if (s_bar) {
              muse_theme_set_style_bg_color(s_bar, lv_color_hex(accent), 0);
          }
-@@ -3614,13 +4386,80 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3614,13 +4320,80 @@ static void update_status(muse_mode_t mode, float now)
          s_shown_lit = -1;
      }
  
@@ -8693,7 +8695,7 @@ index abfd824..b673472 100644
 +            lv_arc_set_angles(s_mic_arc, 90 - span / 2, 90 + span / 2);
 +            s_mic_span = span;
 +        }
-     }
++    }
 +#if MUSE_HAS_LOGOS
 +    /* Grok's or Muse's logo while one of them answers; hidden on settings, with the ring. */
 +    muse_responder_t who = s_on_settings ? MUSE_RESPONDER_NONE : muse_state_responder();
@@ -8710,7 +8712,7 @@ index abfd824..b673472 100644
 +            lv_image_set_src(s_logo, logo_of(who));
 +        }
 +        lv_obj_set_flag(s_logo, LV_OBJ_FLAG_HIDDEN, who == MUSE_RESPONDER_NONE);
-+    }
+     }
 +    bool spin = s_logo_spin && who != MUSE_RESPONDER_NONE && (muse_state_waiting() || task_out);
 +    if (s_logo_spin && spin == lv_obj_has_flag(s_logo_spin, LV_OBJ_FLAG_HIDDEN)) {
 +        lv_obj_set_flag(s_logo_spin, LV_OBJ_FLAG_HIDDEN, !spin);
@@ -8723,7 +8725,7 @@ index abfd824..b673472 100644
      if (s_ring && mode == MUSE_MODE_THINKING) {
          /* Move the indicator rather than rotate the arc: a rotation redraws
           * the whole ring, and with it the whole screen. */
-@@ -3647,7 +4486,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3647,7 +4420,7 @@ static void update_status(muse_mode_t mode, float now)
      }
  
      /* The mic's meter; a reply's page has the room while answering. */
@@ -8732,7 +8734,7 @@ index abfd824..b673472 100644
      set_meter_visible(meter);
      if (meter && !s_small && !s_home) {
          int lit = (int)lroundf(s_level * METER_SEGS);
-@@ -3678,7 +4517,9 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3678,7 +4451,9 @@ static void update_status(muse_mode_t mode, float now)
  #endif
      if (s_reply_lbl) {
          /* The speaker picks the layout, even mid-reply: the voice task pages to fit. */
@@ -8743,7 +8745,7 @@ index abfd824..b673472 100644
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
          if (reviewing) layout = ANSWER_READ;
  #endif
-@@ -3698,8 +4539,15 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3698,8 +4473,15 @@ static void update_status(muse_mode_t mode, float now)
              view.stale = true;   /* a page wrapped for the old layout is wrapped again */
  #endif
          }
@@ -8761,7 +8763,7 @@ index abfd824..b673472 100644
          }
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
          bool review_changed;
-@@ -3751,8 +4599,8 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3751,8 +4533,8 @@ static void update_status(muse_mode_t mode, float now)
                               l->w / l->scale, LV_TEXT_FLAG_NONE);
              int height = size.y < l->h / l->scale ? size.y : l->h / l->scale;
              if (height < 1) height = 1;
@@ -8772,7 +8774,7 @@ index abfd824..b673472 100644
              lv_obj_align(lbl, LV_ALIGN_CENTER, 0, l->top + l->h / 2);
          }
  #if CONFIG_MUSE_SMALL_FULL_REPLY
-@@ -3764,8 +4612,9 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3764,8 +4546,9 @@ static void update_status(muse_mode_t mode, float now)
              s_muse_up = shown[0] != '\0';
              move_muse(s_canvas_px, s_muse_up ? LONG_MUSE_TOP + s_canvas_px / 2 - s_h / 2 : s_big_y);
          }
@@ -8784,7 +8786,7 @@ index abfd824..b673472 100644
          if (s_reply_lbl) {
              lv_obj_add_flag(answer >= 0 ? s_caption_lbl : s_reply_lbl, LV_OBJ_FLAG_HIDDEN);
          }
-@@ -3779,6 +4628,32 @@ static void update_status(muse_mode_t mode, float now)
+@@ -3779,6 +4562,32 @@ static void update_status(muse_mode_t mode, float now)
          set_full_reply(s_caption_shown && (mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING));
      }
  #endif
@@ -8817,7 +8819,7 @@ index abfd824..b673472 100644
      update_power(now);
  }
  
-@@ -4003,7 +4878,7 @@ static void frame_tick_body(void)
+@@ -4003,7 +4812,7 @@ static void frame_tick_body(void)
      float now = (float)esp_timer_get_time() / 1e6f;
  
      if (mode != s_last_mode) {
@@ -8826,7 +8828,7 @@ index abfd824..b673472 100644
          muse_perf_face();
          bool to_face = mode == MUSE_MODE_LISTENING;
  #if CONFIG_MUSE_BOARD_WXM_WG1200
-@@ -4073,12 +4948,23 @@ static void frame_tick_body(void)
+@@ -4073,12 +4882,23 @@ static void frame_tick_body(void)
          return;
      }
  
@@ -8852,7 +8854,7 @@ index abfd824..b673472 100644
  
      if (face_bg_up()) {
          /* The avatar face: no Pixel Muse to draw, so the turn shows
-@@ -4087,6 +4973,9 @@ static void frame_tick_body(void)
+@@ -4087,6 +4907,9 @@ static void frame_tick_body(void)
          return;
      }
      s_avatar_up = true;
@@ -8862,7 +8864,7 @@ index abfd824..b673472 100644
      muse_pose_t pose = {
          /* A pending reply keeps its green progress ring, but isn't speech. */
          .mode = mode == MUSE_MODE_SPEAKING && muse_voice_reply_waiting() ? MUSE_MODE_IDLE : mode,
-@@ -4095,6 +4984,8 @@ static void frame_tick_body(void)
+@@ -4095,6 +4918,8 @@ static void frame_tick_body(void)
          .level = s_level,
          .happy = muse_state_happiness(),
          .working = muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING ? 1.0f : 0,
@@ -8871,15 +8873,7 @@ index abfd824..b673472 100644
      };
      bool render_builtin = true;
  #if CONFIG_MUSE_PIXEL_AVATAR
-@@ -4181,6 +5072,7 @@ static void frame_tick_body(void)
-         invalidate_muse();
-         s_last_epaper_pose = mode;
-     }
-+    poof_tick(now);
- 
-     update_status(mode, now);
- }
-@@ -4260,7 +5152,9 @@ esp_err_t muse_ui_start(void)
+@@ -4260,7 +5085,9 @@ esp_err_t muse_ui_start(void)
          s_dy = 0;
      }
  
@@ -8890,7 +8884,7 @@ index abfd824..b673472 100644
      muse_turn_dot_init(s_w, s_h, muse_board->round, muse_board->corner_px);
      muse_turn_dot_set_static(muse_board->epaper);
      s_avatar_std = muse_turn_dot_avatar_ok(muse_pixel_accent(MUSE_MODE_THINKING), muse_pixel_accent(MUSE_MODE_SPEAKING));
-@@ -4289,7 +5183,11 @@ esp_err_t muse_ui_start(void)
+@@ -4289,7 +5116,11 @@ esp_err_t muse_ui_start(void)
  #elif CONFIG_MUSE_UI_LANG_PT_BR
      muse_settings_set_text_size_default(s_small ? MUSE_TEXT_SMALL : MUSE_TEXT_LARGE);
  #else
@@ -8903,7 +8897,7 @@ index abfd824..b673472 100644
  #endif
      muse_theme_lvgl_init();
      muse_pixel_set_background(muse_theme_background());
-@@ -4310,10 +5208,14 @@ esp_err_t muse_ui_start(void)
+@@ -4310,10 +5141,14 @@ esp_err_t muse_ui_start(void)
      lv_indev_t *mirror_pointer = muse_mirror_start(disp);
      if (mirror_pointer) lv_indev_add_event_cb(mirror_pointer, on_any_press, LV_EVENT_PRESSED, mirror_pointer);
  #endif
@@ -9046,7 +9040,7 @@ index 0000000..b48fd58
 +/* One chunk's level; returns the state after it. */
 +muse_vad_state_t muse_vad_feed(muse_vad_t *v, float db);
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index c2e6c38..92c7016 100644
+index c2e6c38..098caba 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
 @@ -35,6 +35,13 @@
@@ -9402,7 +9396,7 @@ index c2e6c38..92c7016 100644
              fed = feed_rest(s_rec, s_rec_n, &s_sent, false, true) == FED;
              if (!fed) {
                  muse_hatch_turn_cancel();
-@@ -2559,6 +2714,461 @@ static void note_toggled(bool on)
+@@ -2559,6 +2714,464 @@ static void note_toggled(bool on)
  #endif
  }
  
@@ -9536,6 +9530,7 @@ index c2e6c38..92c7016 100644
 +    size_t lead_next = 0, lead_fill = 0;
 +    static const int16_t silence[MUSE_AUDIO_CHUNK];
 +    size_t start_bytes = LIVE_START_BYTES;
++    int dips = 0;   /* eases out while answering: each a 8 ms dip if the audio came after all */
 +    int noises = 0;
 +    const char *end = "";
 +    for (;;) {
@@ -9597,14 +9592,15 @@ index c2e6c38..92c7016 100644
 +                playing = false;   /* the reply is over */
 +                replied = true;
 +                tail = LIVE_TAIL_CHUNKS;
-+                ESP_LOGI(TAG, "reply played (%d ms short of audio, limiter cut up to %.1f dB); the mic hears the "
++                ESP_LOGI(TAG, "reply played (%d ms short of audio, %d dips, limiter cut up to %.1f dB); the mic hears the "
 +                         "speaker at %+.1f dB, room %.0f dBFS",
-+                         short_of * 20, muse_audio_take_limiting(), echo.coupling_db, echo.room_db);
++                         short_of * 20, dips, muse_audio_take_limiting(), echo.coupling_db, echo.room_db);
 +                if (short_of && start_bytes < LIVE_START_MAX_BYTES) {
 +                    start_bytes += LIVE_START_BYTES;   /* the network is behind: the next replies buffer more first */
 +                    ESP_LOGI(TAG, "the next reply buffers %u ms before it plays", (unsigned)(start_bytes * 1000 / 2 / MUSE_AUDIO_RATE));
 +                }
 +                short_of = 0;
++                dips = 0;
 +            } else {
 +                memset((uint8_t *)out + n, 0, sizeof(out) - n);   /* short of audio: silence, not stale DMA */
 +                size_t m = n / sizeof(out[0]);
@@ -9621,6 +9617,7 @@ index c2e6c38..92c7016 100644
 +                        out[m - 1 - i] = (int16_t)(out[m - 1 - i] * (int32_t)i / LIVE_EASE);
 +                    }
 +                    eased = true;
++                    dips++;
 +                }
 +                int den = st.voice == MUSE_RESPONDER_GEMINI ? LIVE_GAIN_DEN_GEMINI : LIVE_GAIN_DEN;
 +                for (size_t i = 0; i < MUSE_AUDIO_CHUNK; i++) {
@@ -9757,7 +9754,7 @@ index c2e6c38..92c7016 100644
 +#if CONFIG_MUSE_HATCH
 +/* Muse got back with the answer to a question handed off earlier, with no conversation on
 + * (muse_live.c): the screen is awake by now; a chime, Muse's bubble, and the answer read out in
-+ * the voice's text to speech (xAI's, or Gemini's) with its captions, a page at a time. A click
++ * the chosen voice's text to speech (xAI's or Gemini's) with its captions, a page at a time. A click
 + * stops it. */
 +#define ANNOUNCE_MAX 1024
 +#define ANNOUNCE_CPS 14                /* about how fast it's said, for the captions (muse_live.c's CAP_MUSE_CPS) */
@@ -9783,7 +9780,7 @@ index c2e6c38..92c7016 100644
 +    size_t len = strlen(text), played = 0;
 +    EXT_RAM_BSS_ATTR static char page[MUSE_CAPTION_MAX];
 +    int shown = -1;
-+    bool voiced = muse_gemini_tts_begin(s_speaker);   /* xAI's voice when its key is stored, else Gemini's */
++    bool voiced = muse_gemini_tts_begin(s_speaker);   /* the voice the Voice page picks (muse_gemini_tts_by_xai) */
 +    if (voiced) {
 +        muse_gemini_tts_say(text, len);
 +        muse_gemini_tts_end();
@@ -9864,7 +9861,7 @@ index c2e6c38..92c7016 100644
  static void voice_task(void *arg)
  {
      bool pending_down = false;
-@@ -2595,6 +3205,11 @@ static void voice_task(void *arg)
+@@ -2595,6 +3208,11 @@ static void voice_task(void *arg)
               * wake task applies playback off. */
              bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&
                          !muse_wakeword_enabled();
@@ -9876,7 +9873,7 @@ index c2e6c38..92c7016 100644
  #if HOLD_NOTES
              /* A press goes first: send_held() leaves it queued and returns
               * without backing off, so retrying before it's read would spin. */
-@@ -2606,7 +3221,6 @@ static void voice_task(void *arg)
+@@ -2606,7 +3224,6 @@ static void voice_task(void *arg)
                  pending_down = send_held(asleep);
                  pre_reset();
                  if (!pending_down && !asleep && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
@@ -9884,7 +9881,7 @@ index c2e6c38..92c7016 100644
                      go_idle("");
                  }
                  continue;
-@@ -2687,6 +3301,24 @@ static void voice_task(void *arg)
+@@ -2687,6 +3304,24 @@ static void voice_task(void *arg)
                  }
                  continue;
              }
@@ -9909,7 +9906,7 @@ index c2e6c38..92c7016 100644
              /* The 20 ms read paces this loop. */
              idle_capture(false);
              if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
-@@ -2707,6 +3339,43 @@ static void voice_task(void *arg)
+@@ -2707,6 +3342,43 @@ static void voice_task(void *arg)
              wake = ev.wake;
              synthetic = ev_synthetic(&ev);
          }
@@ -9953,7 +9950,7 @@ index c2e6c38..92c7016 100644
          s_barge_owed = true;   /* this press is being decided: its touch-down's pause is ours to end */
          bool ptt = muse_voice_ptt_enabled();
  #if CONFIG_MUSE_GADGET_BLE_AUDIO
-@@ -2880,7 +3549,8 @@ static void voice_task(void *arg)
+@@ -2880,7 +3552,8 @@ static void voice_task(void *arg)
          AT("talk turn (Wi-Fi)");
          /* A toggled note's opening is in the ring already (a reply's tail skipped). */
          muse_wakeword_set_ptt_turn(!synthetic);   /* a real turn pauses the runner */
@@ -9963,7 +9960,7 @@ index c2e6c38..92c7016 100644
          muse_wakeword_set_ptt_turn(false);
          note_toggled(false);
          pending_down = false;
-@@ -2915,8 +3585,9 @@ static void voice_task(void *arg)
+@@ -2915,8 +3588,9 @@ static void voice_task(void *arg)
          AT("note's reply (Wi-Fi)");
          pending_down = finish_note();
          pre_reset();
@@ -11783,7 +11780,7 @@ index 0000000..9446f7e
 +FAKE int muse_settings_auto_off_s(void) { return 0; }
 +FAKE muse_reaction_t muse_state_reaction(float *since) { if (since) *since = 0; return MUSE_REACT_NONE; }
 diff --git a/esp32/tests/muse_ptt_frame_harness.c b/esp32/tests/muse_ptt_frame_harness.c
-index fe6b6bf..0d740ad 100644
+index fe6b6bf..c1fe248 100644
 --- a/esp32/tests/muse_ptt_frame_harness.c
 +++ b/esp32/tests/muse_ptt_frame_harness.c
 @@ -62,7 +62,8 @@ static void muse_perf_face(void) {}   /* bench timing (CONFIG_MUSE_PERF) */
@@ -11796,15 +11793,14 @@ index fe6b6bf..0d740ad 100644
  muse_mode_t muse_state_mode(float *t) { if (t) *t=0; return mode; }
  float muse_state_level(void) { return source_level; }
  float muse_state_happiness(void) { return 0; }
-@@ -70,33 +71,46 @@ bool muse_voice_in_call(void) { return in_call; }
+@@ -70,33 +71,45 @@ bool muse_voice_in_call(void) { return in_call; }
  bool muse_voice_reply_waiting(void) { return reply_waiting; }
  muse_voice_view_t muse_voice_call_view(void) { return view; }
  void muse_pixel_render(const muse_pose_t *pose) { rendered=*pose; }
-+/* Charm's frame (muse_ui.c): the level's spring and the poof after a goodbye. */
++/* Charm's frame (muse_ui.c): the level's spring. */
 +static float s_level_v, s_level_t;
 +#define LEVEL_RISE_OMEGA 18.0f
 +#define LEVEL_FALL_OMEGA 9.0f
-+static void poof_tick(float now) { (void)now; }
  
  /* The test runner copies the complete production frame_tick function here. */
  #include "muse_ptt_frame.inc"
@@ -12063,7 +12059,7 @@ index 0000000..8c38b0b
 +    def test_the_page_follows_the_speech(self): self.run_case(3)
 +    def test_long_words_and_empty_replies(self): self.run_case(4)
 diff --git a/esp32/tests/test_muse_chat_session.py b/esp32/tests/test_muse_chat_session.py
-index b855de9..88bfe2c 100644
+index b855de9..ce4589c 100644
 --- a/esp32/tests/test_muse_chat_session.py
 +++ b/esp32/tests/test_muse_chat_session.py
 @@ -80,7 +80,7 @@ static char last_caption[EV_TEXT];
@@ -12082,7 +12078,7 @@ index b855de9..88bfe2c 100644
 +/* Charm's spoken replies (Gemini or xAI speech): the speaker is off here, so
 + * replies are text-only, as upstream's cases expect. */
 +static bool muse_settings_speaker_on() { return false; }
-+static bool muse_xai_tts_configured() { return false; }
++static bool muse_gemini_tts_by_xai() { return false; }
 +static void muse_gemini_tts_warm() {}
 +static void *s_tts_pcm;
 +static bool muse_gemini_tts_begin(void *) { return false; }
@@ -12465,10 +12461,10 @@ index 20f5c2d..7d97dc7 100644
  static size_t strlcpy(char *dst,const char *src,size_t n) {
 diff --git a/esp32/tests/test_muse_resample.py b/esp32/tests/test_muse_resample.py
 new file mode 100644
-index 0000000..df135a1
+index 0000000..aa999c1
 --- /dev/null
 +++ b/esp32/tests/test_muse_resample.py
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,139 @@
 +"""muse_resample.c, Gemini's 24 kHz speech to the speaker's 16 kHz."""
 +import os
 +from pathlib import Path
@@ -12538,13 +12534,41 @@ index 0000000..df135a1
 +        for (size_t i = 0; i < n; i++) assert(parts[i] == whole[i]);
 +        break;
 +    }
-+    case 2: {   /* 11 kHz (over 16 kHz's 8 kHz limit) is cut well down, not folded back loud */
-+        tone(11000, 10000);
++    case 2: {   /* over 16 kHz's 8 kHz limit is cut out, not folded back: Gemini's s and t crackled */
++        static const double over[] = { 8600, 9000, 10000, 11000 };
++        for (int k = 0; k < 4; k++) {
++            tone(over[k], 10000);
++            muse_resample_init(&r);
++            size_t n = muse_resample_24k_16k(&r, in, N, whole);
++            double alias = level(whole, n, 16000 - over[k]);
++            fprintf(stderr, "%.0f Hz folds back at %.1f\n", over[k], alias);
++            assert(alias < 20);   /* -54 dB */
++        }
++        break;
++    }
++    case 3: {   /* speech's highs stay: 6 kHz at nearly its level, 7 kHz within 1.5 dB */
++        tone(6000, 10000);
 +        muse_resample_init(&r);
 +        size_t n = muse_resample_24k_16k(&r, in, N, whole);
-+        double alias = level(whole, n, 5000);   /* 11 kHz folds to 16 - 11 = 5 kHz */
-+        fprintf(stderr, "alias %.0f\n", alias);
-+        assert(alias < 3000);
++        double l6 = level(whole, n, 6000);
++        tone(7000, 10000);
++        muse_resample_init(&r);
++        n = muse_resample_24k_16k(&r, in, N, whole);
++        double l7 = level(whole, n, 7000);
++        fprintf(stderr, "6 kHz %.0f, 7 kHz %.0f\n", l6, l7);
++        assert(l6 > 9700 && l6 < 10300 && l7 > 8400);
++        break;
++    }
++    case 4: {   /* full scale doesn't wrap around: the filter's overshoot is clamped */
++        for (int i = 0; i < N; i++) in[i] = (i / 40) % 2 ? 32767 : -32768;
++        muse_resample_init(&r);
++        size_t n = muse_resample_24k_16k(&r, in, N, whole);
++        for (size_t i = 40; i < n; i++) {
++            size_t at = i * 3 / 2 - 24;   /* the input it is centred on: the filter is 1 ms (24 inputs) late */
++            int plateau = 1;
++            for (size_t j = at - 12; j <= at + 12 && j < N; j++) plateau &= (j / 40) % 2 == (at / 40) % 2;
++            if (plateau) assert((at / 40) % 2 ? whole[i] > 30000 : whole[i] < -30000);
++        }
 +        break;
 +    }
 +    }
@@ -12573,7 +12597,9 @@ index 0000000..df135a1
 +
 +    def test_a_tone_keeps_its_pitch_and_level(self): self.run_case(0)
 +    def test_pieces_give_the_same_samples_as_the_whole(self): self.run_case(1)
-+    def test_what_is_over_8_khz_is_cut_down(self): self.run_case(2)
++    def test_what_is_over_8_khz_is_cut_out(self): self.run_case(2)
++    def test_speech_highs_stay(self): self.run_case(3)
++    def test_full_scale_is_clamped_not_wrapped(self): self.run_case(4)
 +
 +
 +if __name__ == '__main__':
@@ -12726,7 +12752,7 @@ index 0000000..b83d2c5
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/esp32/tests/test_muse_voice_note.py b/esp32/tests/test_muse_voice_note.py
-index 591708e..0cfa934 100644
+index 591708e..c21b131 100644
 --- a/esp32/tests/test_muse_voice_note.py
 +++ b/esp32/tests/test_muse_voice_note.py
 @@ -69,11 +69,24 @@ def expected_parts(wav_len, part_pcm, part_chars):
@@ -12740,7 +12766,7 @@ index 591708e..0cfa934 100644
 +# the replies: off unless NOTE_HINT is set, so the head is exactly upstream's.
 +NOTE_FAKES = r"""
 +static bool muse_settings_speaker_on(void) { return getenv("NOTE_HINT"); }
-+static bool muse_xai_tts_configured(void) { return true; }
++static bool muse_gemini_tts_by_xai(void) { return true; }
 +static const char SPEECH_TAG_HINT[] = "\n\n(the hint)";
 +static void *psram_alloc(size_t n) { return malloc(n); }
 +"""

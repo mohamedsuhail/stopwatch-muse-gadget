@@ -11,7 +11,7 @@
  * is scaled to the canvas: 3:2 (256 px to 384) and 2x by repeating and
  * averaging pixels, anything else bilinearly. Wake and goodbye play once and
  * hold their last frame; the rest loop. When the clip changes, the new one
- * fades in over its first three frames from a still of the last frame shown
+ * fades in over its first seven frames from a still of the last frame shown
  * (decoding the old clip as well would take two decodes a frame). Without the
  * partition (or with a bad one) the canvas stays black.
  *
@@ -45,14 +45,15 @@ static const char *TAG = "muse_anim";
 #define PART_NAME "anims"
 #define MAX_SIDE 256
 #define DECODER_PRIORITY 4   /* just below the UI (5) and audio (6), above the network's background work */
-#define FADE_FRAMES 3        /* a new clip's first frames, blended 3/4, 1/2, 1/4 with the last one shown */
+#define FADE_FRAMES 7        /* a new clip's first frames, blended 7/8 down to 1/8 with the last one shown */
+#define HOLD_S 0.4f          /* a change waits this long: a state that comes and goes in less never shows */
 
 /* What the UI asks the decoder for: a frame, how much of the still to blend
- * in (quarters, 0: none), and which clip change the still belongs to. */
-#define WANT(frame, mix, gen) ((frame) | (mix) << 16 | ((gen) & 0x1fff) << 18)
+ * in (eighths, 0: none), and which clip change the still belongs to. */
+#define WANT(frame, mix, gen) ((frame) | (mix) << 16 | ((gen) & 0xfff) << 19)
 #define WANT_FRAME(w) ((w) & 0xffff)
-#define WANT_MIX(w) ((w) >> 16 & 3)
-#define WANT_GEN(w) ((w) >> 18)
+#define WANT_MIX(w) ((w) >> 16 & 7)
+#define WANT_GEN(w) ((w) >> 19)
 
 /* The pack's clips, in make_anims.py's order. Version 1 packs had only the first 8;
  * the others then stand in from those (open_pack). */
@@ -306,20 +307,27 @@ static void find_changes(const uint16_t *was, const uint16_t *now, int box[4])
     box[0] = x1, box[1] = y1, box[2] = x2, box[3] = y2;
 }
 
-/* Per-channel average of two pairs of RGB565 pixels, with no multiplies. */
-static inline uint32_t avg565x2(uint32_t a, uint32_t b)
+/* One RGB565 pixel spread out (green high, red and blue low) so each channel has
+ * room to be weighted, and back. */
+static inline uint32_t spread565(uint16_t p)
 {
-    return (a & b) + (((a ^ b) & 0xf7def7de) >> 1);
+    return ((uint32_t)p | (uint32_t)p << 16) & 0x07e0f81fu;
 }
 
-/* Blends the still into s_back: mix quarters of it (1..3), two pixels at a time. */
+static inline uint16_t pack565(uint32_t v)
+{
+    v &= 0x07e0f81fu;
+    return (uint16_t)(v | v >> 16);
+}
+
+/* Blends the still into s_back: mix eighths of it (1..7). */
 static void blend_hold(int mix)
 {
-    const uint32_t *h = (const uint32_t *)s_hold;
-    uint32_t *b = (uint32_t *)s_back;
-    for (int i = 0, n = s_w * s_h / 2; i < n; i++) {
-        uint32_t half = avg565x2(h[i], b[i]);
-        b[i] = mix == 2 ? half : avg565x2(mix == 3 ? h[i] : b[i], half);
+    const uint16_t *h = s_hold;
+    uint16_t *b = s_back;
+    uint32_t keep = 8 - (uint32_t)mix;
+    for (int i = 0, n = s_w * s_h; i < n; i++) {
+        b[i] = pack565((spread565(h[i]) * (uint32_t)mix + spread565(b[i]) * keep) >> 3);
     }
 }
 
@@ -435,11 +443,19 @@ static int reaction_clip(const muse_pose_t *p)
 }
 
 static bool s_trick_again;   /* a trick began afresh: its clip restarts even if it's showing already */
-static float s_switched_at = -1;   /* when one clip last changed into another: the UI's poof */
+static float s_switched_at = -1;   /* when one clip last changed into another */
 
 float muse_pixel_switched_at(void)
 {
     return s_switched_at;
+}
+
+/* The looping clips of a conversation: these resume (muse_pixel_render). Idle doesn't: its
+ * variations start on its loop's boundary, counted from when idle began. */
+static bool resumes(int clip)
+{
+    return (clip == CLIP_LISTENING || clip == CLIP_THINKING || clip == CLIP_SPEAKING || clip == CLIP_CHECKING) &&
+           !(s_clips[clip].flags & 1);   /* a clip that plays once starts over */
 }
 
 static int clip_for(const muse_pose_t *p)
@@ -558,22 +574,58 @@ void muse_pixel_render(const muse_pose_t *p)
     /* A clip starts from its first frame when it comes on, fading in over
      * what was shown (but not the first clip, over the blank canvas). */
     static int s_clip = -1, s_gen;
-    static float s_since;
+    static float s_since;          /* when the clip's frame 0 was (earlier, for one that resumed) */
+    static float s_switch_t;       /* when it came on: the fade counts from here */
+    static float s_pos[CLIP_COUNT + 1];   /* where each resuming clip was left, in seconds */
     static bool s_fade;
     int clip = clip_for(p);
+    /* A change waits HOLD_S, so a state that comes and goes in less never shows (listening for
+     * a moment between a reply and the end); speaking (the mouth keeps time with the voice),
+     * reactions and tricks come at once. */
+    static int s_wanted = -1;
+    static float s_wanted_since;
+    if (clip != s_wanted) {
+        s_wanted = clip;
+        s_wanted_since = p->t;
+    }
+    bool urgent = s_clip < 0 || s_trick_again || clip == CLIP_SPEAKING || clip == CLIP_WAVE ||
+                  clip == CLIP_HAPPY || clip == CLIP_SAD || clip == CLIP_ERROR || clip == CLIP_GOODBYE ||
+                  clip == CLIP_WAKE || clip == CLIP_IDLE_A || clip == CLIP_IDLE_B;
+    if (clip != s_clip && !urgent && p->t - s_wanted_since < HOLD_S) {
+        clip = s_clip;   /* not yet */
+    }
     if (clip != s_clip || s_trick_again) {
+        if (s_clip >= 0) {
+            /* Every change, with how far the clip it cuts off got: the jumps show here. */
+            static const char *const NAMES[] = { "wake", "idle", "listening", "thinking", "speaking", "happy",
+                                                 "error", "goodbye", "sad", "nod", "checking", "idle_a",
+                                                 "idle_b", "wave" };
+            const clip_t *was = &s_clips[s_clip];
+            float played = p->t - s_since, len = (float)was->count / clip_fps(was);
+            ESP_LOGI(TAG, "clip %s -> %s (mode %d) at %.2fs of %.2fs", NAMES[s_clip], NAMES[clip], (int)p->mode,
+                     (double)played, (double)len);
+        }
         s_fade = s_clip >= 0;
         if (s_fade) {
             s_switched_at = p->t;
         }
         s_gen += s_fade;
+        /* The loops of a conversation (listening, thinking, speaking, checking) carry on where
+         * they left off when they come back, rather than from their first frame each turn:
+         * replies are short, so a restart showed the same second of a clip over and over. */
+        if (s_clip >= 0 && resumes(s_clip)) {
+            const clip_t *was = &s_clips[s_clip];
+            s_pos[s_clip] = fmodf(p->t - s_since, (float)was->count / clip_fps(was));
+        }
         s_clip = clip;
-        s_since = p->t;
+        s_since = p->t - (resumes(clip) && !s_trick_again ? s_pos[clip] : 0);
+        s_switch_t = p->t;
     }
     const clip_t *c = &s_clips[clip];
     int t = (int)((p->t - s_since) * clip_fps(c));
     int n = c->flags & 1 ? (t < c->count ? t : c->count - 1) : t % c->count;
-    int mix = s_fade && t < FADE_FRAMES ? FADE_FRAMES - t : 0;
+    int faded = (int)((p->t - s_switch_t) * clip_fps(c));   /* frames since the change */
+    int mix = s_fade && faded < FADE_FRAMES ? FADE_FRAMES - faded : 0;
     int want = WANT(c->first + n, mix, s_gen);
     /* Swap in what the decoder finished since the last tick... */
     int ready = atomic_load(&s_ready);

@@ -203,7 +203,7 @@ leaves speech to "a text-to-speech API of your choice". The patch adds:
     thinking. An idle connection closes after 60 s. Reconnects resume the TLS session
     (`CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS`), which makes the handshake shorter.
   - The API sends 24 kHz 16-bit mono PCM, whatever `sample_rate` the request asks for. The watch
-    resamples it to the speaker's 16 kHz.
+    resamples it to the speaker's 16 kHz (`muse_resample.c`, as for the live voice).
   - The model is `gemini-3.8-flash-lite-tts`, and the voice is `Leda` (`VOICE` in that file).
     You can use any of the 30 prebuilt voices, such as Kore or Puck.
   - If the request fails, the reply falls back to captions. The serial log says why.
@@ -581,7 +581,10 @@ without one the watch says "SET AN XAI KEY". It connects only for the conversati
   about $0.005/min in and $0.018/min out; xAI bills $0.08 for every minute a session is open).
   The differences:
   - Audio goes up as base64 8 kHz PCM in JSON (Gemini has no binary or mu-law input) and comes
-    down at 24 kHz, resampled to 16 kHz on the watch (`muse_resample.c`).
+    down at 24 kHz, resampled to 16 kHz on the watch (`muse_resample.c`). Its filter is a 96-tap
+    low-pass (flat to 6 kHz, 56 dB down by 8.5 kHz). The first, a [1 2 1]/4 one, let Gemini's highs
+    over 8 kHz (its s, t and ch) fold back into 4-8 kHz, as loud as the speech in bursts: on the
+    speaker, after its +12 dB, a crackle. xAI's voice comes at 16 kHz and never had it.
   - There's no verbatim speech, so Muse's answer goes back as the tool's result with a note to
     say it word for word.
   - It searches with Google Search, and its logo is Gemini's star.
@@ -604,6 +607,9 @@ without one the watch says "SET AN XAI KEY". It connects only for the conversati
   (`>live_ask=...`) too, small talk, the weather, Muse questions and their read-out, a home
   question, a trick (bubbles, not sent to Muse), a click over a reply, a goodbye, silence, and
   Muse straight after a reboot, plus no stuck loop, no errors and internal RAM never running out.
+- Muse's late answers (after the conversation ended) and spoken replies use the voice picked on the
+  Voice page; xAI's stands in only without a Gemini key. `>live_announce=<text>` reads one out as if
+  Muse just got back (the log says `speaking with Gemini's voice` or `xAI's`).
 - The protocol and instructions are the live-voice prototype's (`prototype/live-voice/orchestrator.js`,
   branch `live-voice-prototype`), which the simulator keeps matching. `tests/test_muse_echo.py`
   feeds the echo gate a reply's echo, a voice over it and the StopWatch's loud speaker;
