@@ -2,8 +2,8 @@
 
 Turn an **M5Stack StopWatch** dev kit (ESP32-S3) into a **Muse Gadget** using Meta's official [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk).
 
-Pinned SDK commit: `fa073045a5572a8e3367fae142c1b7a7c554f222`
-Toolchain: ESP-IDF v6.0.1 (exact)
+Pinned SDK commit: `1ed2f5a2947c51bb40540c769efc6a43d0131081` (upstream main, Dec 2026)
+Toolchain: ESP-IDF v6.0.3 (exact)
 
 > **Hardware status:** The StopWatch arrived and is running this firmware (Oct 21, 2026). Its USB
 > serial port (`/dev/cu.usbmodem*`) worked out of the box, so the factory firmware needed no
@@ -42,10 +42,10 @@ Everything is scripted. Run these on the machine where the hardware will be atta
 ./scripts/install-idf.sh
 ```
 
-Idempotent. Installs ESP-IDF v6.0.1 into `~/esp/esp-idf-v6.0.1` (esp32s3 support), separate from any other IDF install, and verifies `idf.py --version` prints `v6.0.1`. At the end it prints the export line for interactive use:
+Idempotent. Installs ESP-IDF v6.0.3 into `~/esp/esp-idf-v6.0.3` (esp32s3 support), separate from any other IDF install, and verifies `idf.py --version` prints `v6.0.3`. At the end it prints the export line for interactive use:
 
 ```bash
-. "$HOME/esp/esp-idf-v6.0.1/export.sh"
+. "$HOME/esp/esp-idf-v6.0.3/export.sh"
 ```
 
 ### 2. Build
@@ -105,7 +105,7 @@ The `.sha256` file only proves the file hasn't changed since it was written. To 
 matches the chip, compare it against the device before the first flash:
 
 ```bash
-. "$HOME/esp/esp-idf-v6.0.1/export.sh"
+. "$HOME/esp/esp-idf-v6.0.3/export.sh"
 python -m esptool --chip esp32s3 -p PORT verify-flash 0 backups/stopwatch-factory-*.bin
 ```
 
@@ -574,7 +574,7 @@ without one the watch says "SET AN XAI KEY". It connects only for the conversati
   starts meanwhile): Muse takes one request at a time, and a question asked while the profile
   was coming waited behind it.
 - **Two live voices:** xAI's Grok (the default) or Google's Gemini Live
-  (`gemini-3.1-flash-live-preview`, voice Leda), chosen in Settings > Voice or over serial with
+  (`gemini-4-live`, voice Leda; its tool calls are set to BLOCKING so a turn waits for Muse, as 3.1 did), chosen in Settings > Voice or over serial with
   `>live_provider=gemini` or `>live_provider=xai` (from the next conversation; `>live_provider?`
   says which) and kept in NVS. Gemini uses the stored Gemini
   key (`>gemini_key=...`). It costs about a sixth as much a minute (Google bills audio streamed,
@@ -658,7 +658,7 @@ stopwatch-muse-gadget/
 ├── README.md             # this file
 ├── .gitignore            # build output, SDK checkout, sdkconfig, backups, secrets
 ├── scripts/
-│   ├── install-idf.sh    # ESP-IDF v6.0.1 install (idempotent)
+│   ├── install-idf.sh    # ESP-IDF v6.0.3 install (idempotent)
 │   ├── build.sh          # clone pinned SDK, apply patches + avatar, build stopwatch firmware
 │   └── flash.sh          # factory backup + flash + avatar clips
 ├── patches/
@@ -717,6 +717,25 @@ A new file elsewhere in the SDK still needs `git -C <SDK> add -N <file>` before 
 and `git -C <SDK> reset -q <file>` after. Read the diff before committing (`docs/token.md`,
 "Never-commit checklist").
 
+### Moving to a newer SDK
+
+The patch was carried from `fa07304` to `1ed2f5a` (330 upstream commits, Dec 2026) like this:
+commit the patch on the old pin in a git worktree of the SDK checkout, cherry-pick that commit
+onto the new upstream commit in a second worktree, resolve the conflicts there, then pin the new
+commit in `scripts/lib/common.sh`, reset the SDK checkout clean, apply the merged patch, build, and
+save it with `save-patch.sh`. Upstream's own README names the ESP-IDF release it needs (v6.0.3 from
+`1ed2f5a`): `build.sh`, `flash.sh` and `install-idf.sh` all pin that version.
+
+What changed for Charm with `1ed2f5a`: talk stays on blue (upstream swaps the keys only with
+`CONFIG_MUSE_REALTIME_VOICE`, which stays off), and upstream's realtime voice, wake word, BLE
+gadget audio and its v1.0 home screen stay off. New from upstream: a short haptic buzz when a hold
+passes the talk threshold (Settings, Haptics; the live voice gets silence while it buzzes, or xAI
+took the motor for a word and cancelled its first reply), a Display page with a text size (Charm starts at
+Medium, Montserrat 20, its old reply size), and voice notes that carry the gadget's `node_id`.
+Upstream's red mic ring (along the screen's edge whenever the mic captures) is off on Charm: the
+board's `no_mic_ring` leaves it unpainted, while capture is still tracked (it keeps the screen
+awake).
+
 ## Safety notes
 
 - **Back up the factory firmware before the first flash.** `scripts/flash.sh` does this
@@ -734,7 +753,7 @@ and `git -C <SDK> reset -q <file>` after. Read the diff before committing (`docs
 
 ## Troubleshooting
 
-- **`idf.py` not found:** run `./scripts/install-idf.sh`, or set `IDF_EXPORT` to your v6.0.1
+- **`idf.py` not found:** run `./scripts/install-idf.sh`, or set `IDF_EXPORT` to your v6.0.3
   `export.sh`.
 - **No serial port:** plug the StopWatch in over USB-C and rerun `./scripts/flash.sh`. On macOS it
   shows up as `/dev/cu.usbmodem*` (note the `cu.` prefix). If it still doesn't appear, try another

@@ -34,7 +34,7 @@ The token is stored on the device. Nothing lands in the build tree.
 2. Open a serial monitor from the SDK's `esp32/` directory:
 
 ```bash
-   . "$HOME/esp/esp-idf-v6.0.1/export.sh"
+   . "$HOME/esp/esp-idf-v6.0.3/export.sh"
    cd ~/Library/Caches/stopwatch-muse-gadget/muse-gadget-sdk/esp32
    idf.py -B build-muse-m5stack-stopwatch -p PORT monitor
 ```
@@ -68,7 +68,7 @@ The token is compiled into the firmware via Kconfig `CONFIG_GADGET_SDK_TOKEN`.
 2. Open menuconfig against the same build directory:
 
 ```bash
-   . "$HOME/esp/esp-idf-v6.0.1/export.sh"
+   . "$HOME/esp/esp-idf-v6.0.3/export.sh"
    cd ~/Library/Caches/stopwatch-muse-gadget/muse-gadget-sdk/esp32
    idf.py -B build-muse-m5stack-stopwatch menuconfig
 ```
@@ -111,7 +111,7 @@ A token stored over serial always wins over the one in the firmware. Consequence
   This erases everything, including Wi-Fi and pairing state:
 
 ```bash
-  . "$HOME/esp/esp-idf-v6.0.1/export.sh"
+  . "$HOME/esp/esp-idf-v6.0.3/export.sh"
   esptool --chip esp32s3 -p PORT erase-flash
   ./scripts/flash.sh PORT
 ```

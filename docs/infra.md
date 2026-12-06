@@ -74,7 +74,7 @@ every frame is baseline JPEG, and loop seams are below a set difference. Small t
 ## 6. CI
 
 **Fix.** A GitHub Actions workflow on push: the host tests, a key scan of `patches/` and docs, and
-a firmware build in the `espressif/idf:v6.0.1` container (clone the pinned SDK, apply the patch,
+a firmware build in the `espressif/idf:v6.0.3` container (clone the pinned SDK, apply the patch,
 copy the avatar, `board.sh build stopwatch`). It catches a patch that no longer applies or
 compiles before anyone flashes it. Medium.
 

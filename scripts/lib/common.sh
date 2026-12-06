@@ -2,7 +2,7 @@
 # Sourced, not run. Expects REPO_ROOT and die() to be defined first.
 
 SDK_REPO_URL="https://github.com/facebookincubator/muse-gadget-sdk.git"
-SDK_COMMIT="fa073045a5572a8e3367fae142c1b7a7c554f222"
+SDK_COMMIT="1ed2f5a2947c51bb40540c769efc6a43d0131081"
 
 # The SDK checkout and its build folder live outside ~/Documents, which iCloud
 # syncs: iCloud offloaded SDK files mid-build and left conflict copies of

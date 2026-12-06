@@ -5,7 +5,7 @@
 # Usage: scripts/flash.sh [PORT]
 #
 # - Works from the repo root; locates the SDK checkout like scripts/build.sh.
-# - Ensures ESP-IDF v6.0.1's idf.py is available (auto-sources export.sh).
+# - Ensures ESP-IDF v6.0.3's idf.py is available (auto-sources export.sh).
 # - On the FIRST flash, backs up the 16 MB factory firmware to
 #   backups/stopwatch-factory-<date>.bin (plus a .sha256 checksum) and verifies
 #   it, then flashes. Later runs find the existing backup and flash directly.
@@ -15,14 +15,14 @@
 # Overrides:
 #   SDK_DIR     SDK checkout location (default: ~/Library/Caches/stopwatch-muse-gadget/muse-gadget-sdk)
 #   LOCK_WAIT   seconds to wait if a build or another flash holds the checkout (default: 0)
-#   IDF_EXPORT  path to an ESP-IDF v6.0.1 export.sh, or the directory containing it
+#   IDF_EXPORT  path to an ESP-IDF v6.0.3 export.sh, or the directory containing it
 #   BACKUP_DIR  where factory backups live (default: <repo>/backups)
 #   BACKUP_DATE stamp used in the backup filename (default: current date+time)
 
 set -euo pipefail
 
 BOARD="stopwatch"
-IDF_VERSION="v6.0.1"
+IDF_VERSION="v6.0.3"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BACKUP_DIR="${BACKUP_DIR:-$REPO_ROOT/backups}"
@@ -36,10 +36,10 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 command -v git >/dev/null 2>&1 || die "git is required but not found."
 
-# --- ESP-IDF v6.0.1 (same lookup as build.sh) ----------------------------------
+# --- ESP-IDF v6.0.3 (same lookup as build.sh) ----------------------------------
 
 version_matches() {
-    local re='v6\.0\.1([^0-9]|$)'
+    local re='v6\.0\.3([^0-9]|$)'
     [[ "$1" =~ $re ]]
 }
 
@@ -73,8 +73,8 @@ ensure_idf() {
         fi
     fi
     candidates+=(
-        "$HOME/.espressif/esp-idf-v6.0.1/export.sh"
-        "$HOME/esp/esp-idf-v6.0.1/export.sh"
+        "$HOME/.espressif/esp-idf-v6.0.3/export.sh"
+        "$HOME/esp/esp-idf-v6.0.3/export.sh"
         "$HOME/esp/esp-idf-v6/export.sh"
         "$HOME/esp/esp-idf/export.sh"
     )
@@ -94,9 +94,9 @@ ensure_idf() {
         warn "$f provides '${v:-no idf.py}', not $IDF_VERSION; trying next location"
     done
     if [ -n "$v" ]; then
-        die "found idf.py ($v) but not ESP-IDF $IDF_VERSION. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.1 export.sh."
+        die "found idf.py ($v) but not ESP-IDF $IDF_VERSION. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.3 export.sh."
     fi
-    die "idf.py not found. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.1 export.sh."
+    die "idf.py not found. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.3 export.sh."
 }
 
 # --- esptool -------------------------------------------------------------------
@@ -226,6 +226,15 @@ if [ -x tools/muse/board.sh ]; then
     tools/muse/board.sh flash "$BOARD" "$PORT"
 else
     bash tools/muse/board.sh flash "$BOARD" "$PORT"
+fi
+
+# On some Macs (macOS 27) the RTS hard reset above leaves the S3 in its ROM's download mode
+# ("waiting for download") instead of starting the firmware, and Charm looks dead. The ROM
+# answers esptool without a reset only there: then a watchdog reset starts the firmware. A
+# firmware already running doesn't answer, and is left alone (no second reset mid-boot).
+sleep 1
+if "${ESPTOOL[@]}" --chip esp32s3 -p "$PORT" --before no-reset --after watchdog-reset read-mac >/dev/null 2>&1; then
+    log "it stayed in download mode after the reset: started it with a watchdog reset"
 fi
 
 log "flash succeeded"

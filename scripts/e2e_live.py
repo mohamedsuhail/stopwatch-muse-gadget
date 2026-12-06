@@ -280,7 +280,13 @@ def save_log():
         f.write(data)
 
 
-atexit.register(save_log)   # kept even if the run dies (the port gone, a crash)
+atexit.register(save_log)
+
+# On macOS 27 opening the port resets Charm: wait for it to be up again (Wi-Fi and Muse) before
+# driving it. (Where it doesn't reset, the next heartbeat says so within 5 s.)
+_t = time.time()
+while time.time() - _t < 45 and not re.search(r"setup=done wifi=up ws=up", text_from(0)):
+    time.sleep(0.2)   # kept even if the run dies (the port gone, a crash)
 
 def quick(provider):
     """One conversation: a spoken question for Muse, its answer read out, a spoken goodbye."""
@@ -297,18 +303,22 @@ def quick(provider):
           heard and f'"{heard.group(1)}"')
     answered = wait_for(r"Muse answered in ([\d.]+)s", m, 90)
     check(f"{provider}: Muse answers", bool(answered), answered and f"{answered.group(1)} s")
-    reading = wait_for(r"reading Muse's answer", m, 30)
+    # Muse over 8 s is handed off: the voice says Muse is on it (and may wind the conversation
+    # down), and the answer comes back as "Muse got back", in the conversation or after it.
+    reading = wait_for(r"reading Muse's answer|Muse got back", m, 60)
+    handed = "handed off" in text_from(m)
     played = None
     if reading:
         end = time.time() + 45
         while time.time() < end and not played:
-            played = re.search(r"reply played", text_from(m)[reading.end():])
+            played = re.search(r"announcement played|reply played", text_from(m)[reading.end():])
             time.sleep(0.3)
-    check(f"{provider}: Muse's answer read out", bool(played))
+    check(f"{provider}: Muse's answer read out", bool(played), handed and "after a hand-off")
     m = speak("Thanks, that's all. Goodbye!")
-    over = conversation_over(m, 40)
-    check(f"{provider}: spoken goodbye ends it", bool(over) and over.group(1) == "goodbye",
-          over and f"ended ({over.group(1)})")
+    over = conversation_over(m, 40) or (handed and re.search(r"live conversation: ended \((\w+)\)", text_from(m0)))
+    check(f"{provider}: spoken goodbye ends it",
+          bool(over) and (over.group(1) == "goodbye" or handed),
+          over and f"ended ({over.group(1)})" + (" after a hand-off" if handed else ""))
     time.sleep(3)
 
 

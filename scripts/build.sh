@@ -8,18 +8,18 @@
 #   pinned commit.
 # - Holds a lock on the checkout while it works, so a second build or a flash
 #   fails with the holder's name instead of breaking this one.
-# - Makes ESP-IDF v6.0.1's idf.py available (sources export.sh from known places).
+# - Makes ESP-IDF v6.0.3's idf.py available (sources export.sh from known places).
 # - Runs `tools/muse/board.sh build stopwatch` from the SDK's esp32/ directory.
 # - Does NOT need the SDK token (the build warns about it; that's expected).
 #
 # Overrides:
 #   SDK_DIR     SDK checkout location (default: ~/Library/Caches/stopwatch-muse-gadget/muse-gadget-sdk)
 #   LOCK_WAIT   seconds to wait if another build or flash holds the checkout (default: 0)
-#   IDF_EXPORT  path to an ESP-IDF v6.0.1 export.sh, or the directory containing it
+#   IDF_EXPORT  path to an ESP-IDF v6.0.3 export.sh, or the directory containing it
 
 set -euo pipefail
 
-IDF_VERSION="v6.0.1"
+IDF_VERSION="v6.0.3"
 BOARD="stopwatch"
 BUILD_DIR_NAME="build-muse-m5stack-stopwatch"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -151,10 +151,10 @@ stamp_build() {
     done
 }
 
-# --- ESP-IDF v6.0.1 -----------------------------------------------------------
+# --- ESP-IDF v6.0.3 -----------------------------------------------------------
 
 version_matches() {
-    local re='v6\.0\.1([^0-9]|$)'
+    local re='v6\.0\.3([^0-9]|$)'
     [[ "$1" =~ $re ]]
 }
 
@@ -189,8 +189,8 @@ ensure_idf() {
         fi
     fi
     candidates+=(
-        "$HOME/.espressif/esp-idf-v6.0.1/export.sh"
-        "$HOME/esp/esp-idf-v6.0.1/export.sh"
+        "$HOME/.espressif/esp-idf-v6.0.3/export.sh"
+        "$HOME/esp/esp-idf-v6.0.3/export.sh"
         "$HOME/esp/esp-idf-v6/export.sh"
         "$HOME/esp/esp-idf/export.sh"
     )
@@ -210,9 +210,9 @@ ensure_idf() {
         warn "$f provides '${v:-no idf.py}', not $IDF_VERSION; trying next location"
     done
     if [ -n "$v" ]; then
-        die "found idf.py ($v) but not ESP-IDF $IDF_VERSION. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.1 export.sh."
+        die "found idf.py ($v) but not ESP-IDF $IDF_VERSION. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.3 export.sh."
     fi
-    die "idf.py not found. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.1 export.sh."
+    die "idf.py not found. Run scripts/install-idf.sh, or set IDF_EXPORT to a v6.0.3 export.sh."
 }
 
 run_board() {

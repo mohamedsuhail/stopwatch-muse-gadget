@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 #
-# Install ESP-IDF v6.0.1 (esp32s3 support) into ~/esp/esp-idf-v6.0.1.
+# Install ESP-IDF v6.0.3 (esp32s3 support) into ~/esp/esp-idf-v6.0.3.
 #
 # - Idempotent: safe to re-run; an existing correct checkout is reused.
 # - Isolated: lives in its own directory and ignores any IDF_PATH from another
 #   ESP-IDF install in your environment.
-# - Verifies that `idf.py --version` reports v6.0.1.
+# - Verifies that `idf.py --version` reports v6.0.3.
 #
 # Overrides:
-#   IDF_DIR         install location (default: ~/esp/esp-idf-v6.0.1)
+#   IDF_DIR         install location (default: ~/esp/esp-idf-v6.0.3)
 #   IDF_TOOLS_PATH  standard ESP-IDF tools location (default: ~/.espressif);
 #                   tools and the Python env there are versioned per IDF release,
 #                   so they coexist with other installs.
 
 set -euo pipefail
 
-IDF_VERSION="v6.0.1"
+IDF_VERSION="v6.0.3"
 IDF_REPO_URL="https://github.com/espressif/esp-idf.git"
-IDF_DIR="${IDF_DIR:-$HOME/esp/esp-idf-v6.0.1}"
+IDF_DIR="${IDF_DIR:-$HOME/esp/esp-idf-v6.0.3}"
 IDF_TARGETS="esp32s3"
 
 log() { printf '==> %s\n' "$*"; }
@@ -25,8 +25,8 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 version_matches() {
-    # True if $1 contains v6.0.1 not followed by another digit (so v6.0.10 doesn't match).
-    local re='v6\.0\.1([^0-9]|$)'
+    # True if $1 contains v6.0.3 not followed by another digit (so v6.0.30 doesn't match).
+    local re='v6\.0\.3([^0-9]|$)'
     [[ "$1" =~ $re ]]
 }
 
@@ -104,6 +104,6 @@ ESP-IDF $IDF_VERSION is installed at: $IDF_DIR
 To use idf.py by hand, run this in each new shell:
     . "$IDF_DIR/export.sh"
 Optional shell alias (add to ~/.zshrc or ~/.bashrc):
-    alias get_idf601='. "$IDF_DIR/export.sh"'
+    alias get_idf603='. "$IDF_DIR/export.sh"'
 scripts/build.sh and scripts/flash.sh find and source it automatically.
 EOF
