@@ -570,7 +570,10 @@ without one the watch says "SET AN XAI KEY". It connects only for the conversati
   after the press (7 s once there's been a reply: time to think); or if the connection fails,
   whose reason stays up ("CAN'T REACH XAI", "LOST GEMINI"...). Someone talking by the mic (12 dB
   over the room it learns) keeps it open too, the voice's word that it heard you coming late, but
-  for no more than 15 s past the voice's last sign. Muse's answer gets up to 20 s to start being
+  for no more than 30 s past the voice's last sign. The voice's own detection marks you talking from
+  the first word: xAI's `speech_started`, and Gemini's `voiceActivity` (`ACTIVITY_START` to
+  `ACTIVITY_END`). Before Gemini's was read, a question longer than the 15 s hold then was cut off,
+  the mic closing as you talked. Muse's answer gets up to 20 s to start being
   read, after which it's given up (it would hold the conversation open); talking over it, or a
   click, drops it at once, and on xAI a click before a reply has started cancels it there too. The screen doesn't sleep during a conversation, and its 30 s sleep starts from the end.
 - **Connecting:** a first TLS handshake with xAI or Google takes 5-8 s on the watch, a resumed

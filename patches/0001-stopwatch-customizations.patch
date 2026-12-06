@@ -3978,10 +3978,10 @@ index 951b8b3..4cccf80 100644
          if (!strcmp(name, modes[m])) {
 diff --git a/esp32/components/muse/muse_live.c b/esp32/components/muse/muse_live.c
 new file mode 100644
-index 0000000..6d896c6
+index 0000000..f04bd9f
 --- /dev/null
 +++ b/esp32/components/muse/muse_live.c
-@@ -0,0 +1,2703 @@
+@@ -0,0 +1,2728 @@
 +#include "muse_live.h"
 +
 +#include <math.h>
@@ -6011,6 +6011,8 @@ index 0000000..6d896c6
 +    }
 +}
 +
++static int s_va_logged;   /* the first voiceActivity messages, logged whole */
++
 +static void gemini_on_message(char *msg, size_t len)
 +{
 +    s_gemini_heard_us = now_us();
@@ -6031,6 +6033,28 @@ index 0000000..6d896c6
 +        s_ready_us = now_us();
 +        ESP_LOGI(TAG, "session set up in %d ms", (int)((s_ready_us - s_setup_t0) / 1000));
 +        atomic_store(&s_state, MUSE_LIVE_READY);
++    }
++    /* Gemini's own voice detection, as you speak: {"voiceActivity":{"type":"ACTIVITY_START","audioOffset":
++     * "2.120s"}}, then ACTIVITY_END. Its transcript of you comes late, so without this a long question, past the
++     * local voice check's hold (muse_voice.c), ran the conversation's quiet out while you talked. */
++    const cJSON *va = cJSON_GetObjectItem(ev, "voiceActivity");
++    if (va) {
++        const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(va, "type"));   /* gemini-4-live's */
++        if (!type) {
++            type = cJSON_GetStringValue(cJSON_GetObjectItem(va, "voiceActivityType"));   /* the API reference's */
++        }
++        if (s_va_logged < 2) {
++            s_va_logged++;
++            char *raw = cJSON_PrintUnformatted(va);
++            ESP_LOGI(TAG, "Gemini voice activity: %s", raw ? raw : "?");
++            free(raw);
++        }
++        if (type && strstr(type, "START")) {
++            atomic_store(&s_you, true);
++        } else if (type && strstr(type, "END") && !r.active) {
++            atomic_store(&s_you, false);
++            await_response();   /* its answer comes next, or the wait for it runs out */
++        }
 +    }
 +    if (sc) {
 +        gemini_server_content(sc);
@@ -6178,6 +6202,7 @@ index 0000000..6d896c6
 +    s_mic_prev = 0;
 +    s_mic_log_us = s_setup_t0;
 +    s_events = 0;
++    s_va_logged = 0;
 +    if (!configure()) {
 +        fail(fail_reason(false));
 +        return false;
@@ -9177,7 +9202,7 @@ index 0000000..b48fd58
 +/* One chunk's level; returns the state after it. */
 +muse_vad_state_t muse_vad_feed(muse_vad_t *v, float db);
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index c2e6c38..6e2a2d8 100644
+index c2e6c38..e4cd771 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
 @@ -35,6 +35,13 @@
@@ -9194,7 +9219,7 @@ index c2e6c38..6e2a2d8 100644
  #include "muse_chat.h"
  #include "muse_input.h"
  #include "muse_mem.h"
-@@ -285,6 +292,31 @@ _Static_assert(PRE_CHUNKS * MUSE_AUDIO_CHUNK * 1000 / MUSE_AUDIO_RATE >= HOLD_MS
+@@ -285,6 +292,33 @@ _Static_assert(PRE_CHUNKS * MUSE_AUDIO_CHUNK * 1000 / MUSE_AUDIO_RATE >= HOLD_MS
   * stall behind it (#311; 120 ms bursts don't stall the ADV or the C3). */
  #define PRE_BURST_CHUNKS 6
  #define SETTLE_CHUNKS 10   /* after Muse makes a sound, 200 ms of capture is its own tail */
@@ -9206,7 +9231,9 @@ index c2e6c38..6e2a2d8 100644
 +#define FIRST_QUIET_MS 5000          /* right after the long press */
 +#define CONVERSATION_QUIET_MS 7000   /* after a reply: time to think of the next thing */
 +#define LIVE_VOICE_OVER_ROOM_DB 12.0f   /* live_talk: the mic this far over the room is someone talking */
-+#define LIVE_VOICE_HOLD_US (15 * 1000000LL)   /* ...which keeps it open at most this long past the voice's last sign */
++#define LIVE_VOICE_HOLD_US (30 * 1000000LL)   /* ...which keeps it open at most this long past the voice's last sign
++                                                * (15 s cut long questions off while Gemini's word that it heard you
++                                                * came late; its voiceActivity now keeps it open as you speak) */
 +
 +/* live_talk boards (converse_live()): the reply audio's buffer, how much of a
 + * reply is in hand before it plays, and how long after the speaker stops the
@@ -9226,7 +9253,7 @@ index c2e6c38..6e2a2d8 100644
  #define REST_BACKSTOP_MS 60000
  
  #if CONFIG_MUSE_HATCH
-@@ -685,6 +717,10 @@ static void barge_resume(void)
+@@ -685,6 +719,10 @@ static void barge_resume(void)
      }
  }
  
@@ -9237,7 +9264,7 @@ index c2e6c38..6e2a2d8 100644
  /* The motor's buzz at the talk threshold, where the board has one. */
  static void threshold_buzz(void)
  {
-@@ -695,6 +731,18 @@ static void threshold_buzz(void)
+@@ -695,6 +733,18 @@ static void threshold_buzz(void)
  #endif
      if (muse_board->buzz && muse_settings_haptics()) {
          muse_board->buzz(BUZZ_MS, BUZZ_PCT);
@@ -9256,7 +9283,7 @@ index c2e6c38..6e2a2d8 100644
      }
  }
  
-@@ -878,6 +926,23 @@ static void take_pre(rec_stats_t *st, size_t chunks)
+@@ -878,6 +928,23 @@ static void take_pre(rec_stats_t *st, size_t chunks)
   * press): a press that came out short then is a mic error, never a tap (#311). */
  static bool s_capture_failed;
  
@@ -9280,7 +9307,7 @@ index c2e6c38..6e2a2d8 100644
  /*
   * Records speech until release (the next press for a toggled note) or
   * MAX_SECS, starting with the pre-roll; *held gets the part after the press
-@@ -888,8 +953,18 @@ static bool s_capture_failed;
+@@ -888,8 +955,18 @@ static bool s_capture_failed;
   * kept note to fall back on (why says what failed). There is no start chirp:
   * anything played now would land on top of the first words.
   */
@@ -9301,7 +9328,7 @@ index c2e6c38..6e2a2d8 100644
  #if CONFIG_MUSE_WAKEWORD_ENABLE
      /* A hands-free turn takes the chunks this task already read past its
       * seed (the wake task trails it) before anything goes. If overload
-@@ -926,7 +1001,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
+@@ -926,7 +1003,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
          muse_state_set_caption("%s", photo);
      } else
  #endif
@@ -9310,7 +9337,7 @@ index c2e6c38..6e2a2d8 100644
      bool heard = false, ok = true;
      bool gave_up = false;   /* Muse failed this note: it's kept, and goes later */
      char text[96];
-@@ -943,6 +1018,11 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
+@@ -943,6 +1020,11 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
              muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK);
          }
      } else {
@@ -9322,7 +9349,7 @@ index c2e6c38..6e2a2d8 100644
          /* The pre-roll first, in order; on a low-memory board a burst now and
           * the rest between the mic reads below. */
          n = s_pre_fill * MUSE_AUDIO_CHUNK;
-@@ -975,6 +1055,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
+@@ -975,6 +1057,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
          }
          muse_state_set_level(muse_audio_level(s_chunk, MUSE_AUDIO_CHUNK));
          muse_wakeword_on_audio(s_chunk, MUSE_AUDIO_CHUNK);   /* live endpointing feed */
@@ -9330,7 +9357,7 @@ index c2e6c38..6e2a2d8 100644
  #if MUSE_LOW_MEM
          if (s_pre_fill) {
              pre_put();   /* behind the pre-roll still to go, in order */
-@@ -984,13 +1065,23 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
+@@ -984,13 +1067,23 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
          {
              take(&st, s_chunk);
          }
@@ -9355,7 +9382,7 @@ index c2e6c38..6e2a2d8 100644
              } else if (ev == MUSE_HATCH_EV_ERROR) {
                  ESP_LOGW(TAG, "muse: %s", text);
                  muse_hatch_turn_cancel();
-@@ -1010,7 +1101,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
+@@ -1010,7 +1103,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
              go_live();
          }
          muse_state_set_progress((float)n / MAX_FRAMES);
@@ -9364,7 +9391,7 @@ index c2e6c38..6e2a2d8 100644
  #if CONFIG_MUSE_PHOTO_NOTES
              if ((photo = muse_photo_note_label())) {
                  muse_state_set_caption("%s • %.1fs", photo, (double)n / MUSE_AUDIO_RATE);
-@@ -1025,9 +1116,15 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
+@@ -1025,9 +1118,15 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
           */
          /* A wake word note ends at its synthetic release (endpointing or
           * disable) in toggle builds too: no second press is coming. */
@@ -9381,7 +9408,7 @@ index c2e6c38..6e2a2d8 100644
              stop_at = n + TAIL_FRAMES < MAX_FRAMES ? n + TAIL_FRAMES : MAX_FRAMES;
          }
      }
-@@ -1053,6 +1150,13 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
+@@ -1053,6 +1152,13 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
      if (seeded && !released) {
          muse_wakeword_turn_ended();   /* the cap or a failure ended it, not the glue */
      }
@@ -9395,7 +9422,7 @@ index c2e6c38..6e2a2d8 100644
      *held = (released ? at_release : n) - pre;
  
      char tail[160];
-@@ -1087,7 +1191,7 @@ static bool hatch_reply(bool *delivered, const char *opening)
+@@ -1087,7 +1193,7 @@ static bool hatch_reply(bool *delivered, const char *opening)
      atomic_store(&s_reply_waiting, false);
      muse_state_set_progress(0);   /* the recording's progress must not carry into the reply (#334) */
      muse_state_set_mode(MUSE_MODE_THINKING);
@@ -9404,7 +9431,7 @@ index c2e6c38..6e2a2d8 100644
      static int16_t buf[MUSE_AUDIO_CHUNK];
      static const int16_t silence[MUSE_AUDIO_CHUNK];
      char text[96];
-@@ -1099,22 +1203,23 @@ static bool hatch_reply(bool *delivered, const char *opening)
+@@ -1099,22 +1205,23 @@ static bool hatch_reply(bool *delivered, const char *opening)
      int progress_logged = -1;
      float progress = 0;
      int64_t t0 = esp_timer_get_time();
@@ -9431,7 +9458,7 @@ index c2e6c38..6e2a2d8 100644
                  }
                  break;
              case MUSE_HATCH_EV_REPLY:
-@@ -1207,6 +1312,21 @@ static bool hatch_reply(bool *delivered, const char *opening)
+@@ -1207,6 +1314,21 @@ static bool hatch_reply(bool *delivered, const char *opening)
                           message, percent, (double)played / MUSE_AUDIO_RATE);
              }
          }
@@ -9453,7 +9480,7 @@ index c2e6c38..6e2a2d8 100644
          /* The page being said, or before the speech the reply's opening page. */
          if ((speaking || replied) && muse_hatch_turn_caption(played, page, sizeof(page))) {
              muse_state_set_caption("%s", page);
-@@ -1217,8 +1337,9 @@ static bool hatch_reply(bool *delivered, const char *opening)
+@@ -1217,8 +1339,9 @@ static bool hatch_reply(bool *delivered, const char *opening)
      }
      muse_state_set_level(0);
      muse_wakeword_set_playback(false);
@@ -9465,7 +9492,7 @@ index c2e6c38..6e2a2d8 100644
      if (incomplete[0]) {
          /* A capped reply says so (#115), and the caption stays up. */
          ESP_LOGW(TAG, "muse: %s", incomplete);
-@@ -1477,6 +1598,40 @@ static bool ptt_held_on_waking(void)
+@@ -1477,6 +1600,40 @@ static bool ptt_held_on_waking(void)
      }
  }
  
@@ -9506,7 +9533,7 @@ index c2e6c38..6e2a2d8 100644
  static void drop_rec(void)
  {
      free(s_rec);
-@@ -1722,7 +1877,7 @@ static bool send_held(bool quiet)
+@@ -1722,7 +1879,7 @@ static bool send_held(bool quiet)
               h->tries + 1);
      if (!quiet) {
          muse_state_set_mode(MUSE_MODE_THINKING);
@@ -9515,7 +9542,7 @@ index c2e6c38..6e2a2d8 100644
      }
      muse_hatch_turn_begin();
      size_t sent = 0;
-@@ -1748,7 +1903,7 @@ static bool send_held(bool quiet)
+@@ -1748,7 +1905,7 @@ static bool send_held(bool quiet)
          s_next_send_us = 0;   /* the next one right away */
          s_send_backoff_us = RETRY_MIN_US;
          if (quiet) {
@@ -9524,7 +9551,7 @@ index c2e6c38..6e2a2d8 100644
          }
          return interrupted;
      } else if (++h->tries >= HELD_TRIES) {
-@@ -1817,7 +1972,7 @@ static bool finish_note(void)
+@@ -1817,7 +1974,7 @@ static bool finish_note(void)
          if (s_live && !fed) {
              /* Muse is behind (still connecting, say): the rest from the kept note. */
              muse_state_set_mode(MUSE_MODE_THINKING);
@@ -9533,7 +9560,7 @@ index c2e6c38..6e2a2d8 100644
              fed = feed_rest(s_rec, s_rec_n, &s_sent, false, true) == FED;
              if (!fed) {
                  muse_hatch_turn_cancel();
-@@ -2559,6 +2714,473 @@ static void note_toggled(bool on)
+@@ -2559,6 +2716,473 @@ static void note_toggled(bool on)
  #endif
  }
  
@@ -10007,7 +10034,7 @@ index c2e6c38..6e2a2d8 100644
  static void voice_task(void *arg)
  {
      bool pending_down = false;
-@@ -2595,6 +3217,11 @@ static void voice_task(void *arg)
+@@ -2595,6 +3219,11 @@ static void voice_task(void *arg)
               * wake task applies playback off. */
              bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&
                          !muse_wakeword_enabled();
@@ -10019,7 +10046,7 @@ index c2e6c38..6e2a2d8 100644
  #if HOLD_NOTES
              /* A press goes first: send_held() leaves it queued and returns
               * without backing off, so retrying before it's read would spin. */
-@@ -2606,7 +3233,6 @@ static void voice_task(void *arg)
+@@ -2606,7 +3235,6 @@ static void voice_task(void *arg)
                  pending_down = send_held(asleep);
                  pre_reset();
                  if (!pending_down && !asleep && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
@@ -10027,7 +10054,7 @@ index c2e6c38..6e2a2d8 100644
                      go_idle("");
                  }
                  continue;
-@@ -2687,6 +3313,24 @@ static void voice_task(void *arg)
+@@ -2687,6 +3315,24 @@ static void voice_task(void *arg)
                  }
                  continue;
              }
@@ -10052,7 +10079,7 @@ index c2e6c38..6e2a2d8 100644
              /* The 20 ms read paces this loop. */
              idle_capture(false);
              if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
-@@ -2707,6 +3351,43 @@ static void voice_task(void *arg)
+@@ -2707,6 +3353,43 @@ static void voice_task(void *arg)
              wake = ev.wake;
              synthetic = ev_synthetic(&ev);
          }
@@ -10096,7 +10123,7 @@ index c2e6c38..6e2a2d8 100644
          s_barge_owed = true;   /* this press is being decided: its touch-down's pause is ours to end */
          bool ptt = muse_voice_ptt_enabled();
  #if CONFIG_MUSE_GADGET_BLE_AUDIO
-@@ -2880,7 +3561,8 @@ static void voice_task(void *arg)
+@@ -2880,7 +3563,8 @@ static void voice_task(void *arg)
          AT("talk turn (Wi-Fi)");
          /* A toggled note's opening is in the ring already (a reply's tail skipped). */
          muse_wakeword_set_ptt_turn(!synthetic);   /* a real turn pauses the runner */
@@ -10106,7 +10133,7 @@ index c2e6c38..6e2a2d8 100644
          muse_wakeword_set_ptt_turn(false);
          note_toggled(false);
          pending_down = false;
-@@ -2915,8 +3597,9 @@ static void voice_task(void *arg)
+@@ -2915,8 +3599,9 @@ static void voice_task(void *arg)
          AT("note's reply (Wi-Fi)");
          pending_down = finish_note();
          pre_reset();
