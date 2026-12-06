@@ -485,7 +485,9 @@ without one the watch says "SET AN XAI KEY". It connects only for the conversati
   the answer comes: in a conversation that's on, the voice says it ("Muse got back to you. ..."); with
   none, Charm wakes its screen, chimes, shows Muse's bubble and reads it out in the voice's text to
   speech (xAI's, or Gemini's) with paged captions, and a click stops it. While a question is out,
-  another for Muse is told to wait a moment. `>live_handoff_ms=500` makes the hand-off quick for
+  another for Muse is told to wait a moment. Once Muse has answered, though, a new question goes
+  straight to Muse even if that answer is still waiting to be said: the new answer is held and
+  said after it, so a question asked just as a late answer arrives isn't lost. `>live_handoff_ms=500` makes the hand-off quick for
   tests (`scripts/e2e_live.py --handoff`).
 - **Tricks:** ask for something fun ("blow some bubbles", "juggle", "wave", "do a trick") and the
   voice does it itself with `do_trick` (never Muse): the character blows bubbles (6 s), juggles

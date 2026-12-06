@@ -3978,10 +3978,10 @@ index 951b8b3..4cccf80 100644
          if (!strcmp(name, modes[m])) {
 diff --git a/esp32/components/muse/muse_live.c b/esp32/components/muse/muse_live.c
 new file mode 100644
-index 0000000..f04bd9f
+index 0000000..0bfeb26
 --- /dev/null
 +++ b/esp32/components/muse/muse_live.c
-@@ -0,0 +1,2728 @@
+@@ -0,0 +1,2738 @@
 +#include "muse_live.h"
 +
 +#include <math.h>
@@ -4290,6 +4290,8 @@ index 0000000..f04bd9f
 +    char *texts;                     /* MUSE_MSGS x MUSE_MSG_MAX, PSRAM */
 +    size_t lens[MUSE_MSGS];
 +    int nmsgs;
++    bool ended;                      /* Muse has finished, but the answer before it is still to be said */
++    char why[64];                    /* ...and how it ended: "" for an answer, else the error */
 +} s_ask;
 +
 +/* Muse's answer (or error), waiting for a quiet moment to be said. */
@@ -5183,7 +5185,9 @@ index 0000000..f04bd9f
 +        create_response();
 +        return;
 +    }
-+    if (s_ask.active || s_deliver.pending) {
++    /* An earlier answer still to be said (s_deliver.pending) doesn't stop this one: it goes to Muse
++     * now, and its answer waits in s_ask until the earlier one is out (muse_frames). */
++    if (s_ask.active) {
 +        output(call_id, "error", "Still checking something else. Ask again in a moment.");
 +        create_response();
 +        return;
@@ -5200,7 +5204,7 @@ index 0000000..f04bd9f
 +    s_ask.nmsgs = 0;
 +    s_ask.active = true;
 +    s_ask.profile = false;
-+    s_ask.handed = false;
++    s_ask.handed = s_ask.ended = false;
 +    s_ask.t0 = now_us();
 +    strlcpy(s_ask.call_id, call_id, sizeof(s_ask.call_id));
 +    ESP_LOGI(TAG, "asking Muse: \"%.200s\"", question);
@@ -5218,7 +5222,7 @@ index 0000000..f04bd9f
 +    memset(s_ask.lens, 0, sizeof(s_ask.lens));
 +    s_ask.nmsgs = 0;
 +    s_ask.active = s_ask.profile = true;
-+    s_ask.handed = false;
++    s_ask.handed = s_ask.ended = false;
 +    s_ask.t0 = now_us();
 +    s_ask.call_id[0] = '\0';
 +    ESP_LOGI(TAG, "asking Muse for the profile");
@@ -5289,16 +5293,22 @@ index 0000000..f04bd9f
 +            memcpy(t + at, it.text, n);
 +            *len = at + n;
 +            s_ask.nmsgs = it.msg + 1 > s_ask.nmsgs ? it.msg + 1 : s_ask.nmsgs;
-+        } else if (s_ask.active && it.type == M_DONE) {
-+            ask_done(NULL);
++        } else if (s_ask.active && !s_ask.ended && it.type == M_DONE) {
++            s_ask.ended = true;
++            s_ask.why[0] = '\0';
 +        } else if (s_ask.active && it.type == M_ERROR && it.text && !strcmp(it.text, "CANCELLED")) {
 +            /* the end of a turn cancelled before this one, arriving late: not this question's */
-+        } else if (s_ask.active && it.type == M_ERROR) {
-+            ask_done(it.text ? it.text : "an error");
++        } else if (s_ask.active && !s_ask.ended && it.type == M_ERROR) {
++            s_ask.ended = true;
++            strlcpy(s_ask.why, it.text ? it.text : "an error", sizeof(s_ask.why));
 +        }
 +        free(it.text);
 +    }
-+    if (s_ask.active && !s_ask.profile && !s_ask.handed && now_us() - s_ask.t0 > s_handoff_us) {
++    /* Muse's answer takes s_deliver, so it waits there until the answer before it has been said. */
++    if (s_ask.active && s_ask.ended && !s_deliver.pending) {
++        ask_done(s_ask.why[0] ? s_ask.why : NULL);
++    }
++    if (s_ask.active && !s_ask.ended && !s_ask.profile && !s_ask.handed && now_us() - s_ask.t0 > s_handoff_us) {
 +        /* Muse is taking a while: the voice says it's on it, and the question goes on in the
 +         * background, the conversation free to end; the answer is read out when it comes. */
 +        s_ask.handed = true;
@@ -5314,7 +5324,7 @@ index 0000000..f04bd9f
 +            }
 +        }
 +    }
-+    if (s_ask.active && now_us() - s_ask.t0 > (s_ask.handed ? TASK_WAIT_US : MUSE_WAIT_US)) {
++    if (s_ask.active && !s_ask.ended && now_us() - s_ask.t0 > (s_ask.handed ? TASK_WAIT_US : MUSE_WAIT_US)) {
 +        muse_hatch_text_cancel();
 +        ask_done("it took too long");
 +    }
