@@ -11,16 +11,14 @@ Toolchain: ESP-IDF v6.0.3 (exact)
 
 On top of the stock SDK, this repo adds:
 
-- **Spoken replies.** At the pinned commit the SDK shows Muse's replies as text only, with no
-  speech. This repo sends each reply to Google's Gemini TTS (`gemini-3.8-flash-lite-tts`, voice
-  **Leda**) and plays the audio on the watch's speaker. This needs a Gemini API key (step 5).
+- **Calls with Muse.** A long press of blue calls Muse, hands free, over the SDK's live voice call
+  (`CONFIG_MUSE_REALTIME_VOICE`): you talk, Muse answers in its own voice, and a press hangs up.
 - **A custom avatar.** A toy astronaut played as video clips, one per state
   (`avatar/character/`), drawn at 384 px. The older pixel-art astronaut is still there
   (`avatar/muse_pixel.c`, `AVATAR=pixel`).
 - **A cleaner screen.** Black and white throughout: white Montserrat text on soft dark bands, and
   no battery or Wi-Fi on the face (`.hide_battery_ring`; both are in Settings): at 3 o'clock, a
-  bubble with the live voice's logo while it answers. There's no state word, since the clips show
-  the state.
+  there's no state word, since the clips show the state.
   The rim icons and the top status line are gone, and a worn white painter's-tape "MOBOT" label sits
   across the top-left.
 - **Battery savings.** Shorter sleep timeouts, plus an automatic power-off when the watch has been
@@ -70,7 +68,7 @@ This does four things:
 The build directory is `build-muse-m5stack-stopwatch`, and the build log says
 `Custom avatar: components/muse/avatar/muse_pixel.c` when it picks up the avatar.
 
-You don't need the SDK token or the Gemini key to build. The build only warns about the missing
+You don't need the SDK token to build. The build only warns about the missing
 token, which is expected (see `docs/token.md`).
 
 If a patch fails to apply, the SDK checkout has local edits. `build.sh` stops and prints the
@@ -117,8 +115,8 @@ shasum -a 256 -c backups/stopwatch-factory-*.bin.sha256   # macOS
 sha256sum -c backups/stopwatch-factory-*.bin.sha256       # Linux
 ```
 
-Flashing leaves the settings storage (NVS) alone. Your SDK token, Gemini key, Wi-Fi and pairing all
-survive a reflash.
+Flashing leaves the settings storage (NVS) alone. Your SDK token, Wi-Fi and pairing all survive a
+reflash.
 
 ### 4. Add the SDK token
 
@@ -130,34 +128,11 @@ Pick **one** of these:
 
 Full details, precedence rules, and the never-commit policy: `docs/token.md`.
 
-### 5. Add the Gemini API key (spoken replies)
-
-Without it, replies stay text captions. With it, the watch speaks them.
-
-1. Create a key at [aistudio.google.com](https://aistudio.google.com/apikey). Give the project a
-   spending limit, because the key will sit on the watch unencrypted (see Safety notes).
-2. Send it over serial, the same way as the SDK token:
-
-   ```
-   >gemini_key=YOUR_KEY
-   ```
-
-   The watch replies `@gemini_key ok`. No restart is needed.
-
-To turn spoken replies off again, send `>gemini_key=` with nothing after it. The watch replies
-`@gemini_key cleared`. Full details: `docs/token.md`.
-
-**Or use xAI instead.** Gemini's TTS model allows 100 requests a day on Tier 1, and each reply takes
-a few. xAI's text to speech has no daily cap (it limits requests per second) and costs $15 per
-million characters. Create a key at [console.x.ai](https://console.x.ai) (it needs prepaid credit),
-then send `>xai_key=YOUR_KEY`. The watch replies `@xai_key ok`. While an xAI key is stored, every
-reply is spoken by xAI; send `>xai_key=` to clear it and go back to Gemini.
-
-### 6. Pair
+### 5. Pair
 
 1. In the Muse app: **Settings → Devices → Developer mode**.
 2. Join your trusted home Wi-Fi on both the phone and the device when prompted.
-3. Hold the blue top-right button to talk. It wakes the watch too, if it's asleep.
+3. Hold the blue top-right button to call Muse. It wakes the watch too, if it's asleep.
 
 The watch's light shows the pairing state:
 
@@ -171,15 +146,15 @@ The watch's light shows the pairing state:
 
 | Button | Position | Awake | Asleep |
 | --- | --- | --- | --- |
-| Blue | top-right | Hold to talk (a click shows an arrow at it: "Hold to talk") | Hold: wakes it and listens. Click: ignored |
-| Yellow | top-left | Speaker on/off (**SPEAKER ON** / **SPEAKER OFF** on screen) | Ignored |
+| Blue | top-right | Hold to call Muse (a click shows an arrow at it: "Hold to talk"); in a call, a press hangs up | Hold: wakes it and calls Muse. Click: ignored |
+| Yellow | top-left | Speaker on/off (**SPEAKER ON** / **SPEAKER OFF** on screen); in a call, hangs up | Ignored |
 | Red | bottom-left | Click: power on/reset. Double-click: power off | Wakes the watch |
 
 Touch works normally while the watch is awake. While it's asleep, taps and the yellow button are
 ignored.
 
 While the watch is asleep, a blue press shorter than 0.3 s is ignored, so it stays asleep. Hold it
-and the watch wakes and listens. The microphone is off while asleep, so wait for the screen to
+and the watch wakes and calls Muse. The microphone is off while asleep, so wait for the screen to
 show it's listening before you start talking.
 
 Don't hold red for 2 s while the USB cable is plugged in: that puts the watch into download mode
@@ -191,88 +166,6 @@ click red once.
 All SDK changes are in `patches/0001-stopwatch-customizations.patch`. The avatar is in
 `avatar/character/` (the clips), with the pixel astronaut in `avatar/muse_pixel.c`.
 
-### Spoken replies (Gemini TTS)
-
-The pinned SDK shows Muse's replies as captions and plays silence in place of speech. Its README
-leaves speech to "a text-to-speech API of your choice". The patch adds:
-
-- **`components/muse/muse_gemini_tts.c/.h`:** speaks a reply (up to its first 1,023 characters)
-  through the Gemini Interactions API, streamed, and plays the audio as it arrives.
-  - One worker task speaks the sentences in order, over a single TLS connection it keeps open
-    (HTTP/1.1 keep-alive). It opens that connection when you start talking, while Muse is still
-    thinking. An idle connection closes after 60 s. Reconnects resume the TLS session
-    (`CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS`), which makes the handshake shorter.
-  - The API sends 24 kHz 16-bit mono PCM, whatever `sample_rate` the request asks for. The watch
-    resamples it to the speaker's 16 kHz (`muse_resample.c`, as for the live voice).
-  - The model is `gemini-3.8-flash-lite-tts`, and the voice is `Leda` (`VOICE` in that file).
-    You can use any of the 30 prebuilt voices, such as Kore or Puck.
-  - If the request fails, the reply falls back to captions. The serial log says why.
-  - Each sentence logs its timing, for example
-    `sentence 1 (51 chars, kept connection): first audio 1095 ms, 4.00s of speech in 2.63s`.
-- **`muse_chat_session.cpp`:** speaks a reply while its text is still streaming in.
-  - The first piece goes to Gemini as soon as one sentence of at least 16 characters is complete.
-  - Later pieces group sentences into about 80 characters, which means fewer requests and smoother
-    speech.
-  - A number's period, as in "1." or "3.5", doesn't end a sentence.
-  - With the speaker off, or no key set, replies are shown as captions.
-  - The turn's timing line includes `tts` (first piece sent) and `audio` (first sound), in ms
-    after you let go of the button.
-- **`components/muse/muse_xai_tts.c/.h`:** the same job through xAI's streaming text to speech
-  (`wss://api.x.ai/v1/tts`), used instead of Gemini whenever an xAI key is stored.
-  - A reply is one utterance on a WebSocket the worker keeps open: each piece goes in as a
-    `text.delta`, the end as `text.done`, and audio streams back until `audio.done`. A cancelled
-    reply closes the connection, which is the quickest way to stop the audio still coming.
-  - It asks for 16-bit mono PCM at 16 kHz, the speaker's rate, so nothing is resampled.
-  - The voice is `iris` (`VOICE` in that file); any of xAI's voices, or a custom voice ID, works.
-  - Only the provider in use opens a connection, so the two never hold TLS at once.
-  - While an xAI key is set, each message to Muse ends with a short hint: talk like a person, use
-    xAI's speech tags (`[laugh]`, `[pause]`, `<whisper>…</whisper>`…) where they fit, and pick a face
-    (`[face-joy]`, `[face-thinking]`, `[face-sad]`, `[face-goodnight]`). Face tags play the happy,
-    thinking, error or goodbye clip over the speaking one (`muse_state_react()`, `clip_for()` in
-    `avatar/character/muse_pixel.c`) and are cut out before the voice. The captions leave every tag
-    out. A wrapping tag is never split across the pieces sent to xAI.
-  - **How a reply ends:** with its last face, played once more as the watch goes idle (a sad
-    answer ends sad, not on a hop), then the idle clip. A reply with no face just settles back to
-    idle. Finishing a reply never plays the tap reaction.
-  - Each reply logs its timing, as
-    `reply (N sentences, N chars, kept connection): first audio N ms, Ns of speech in Ns`.
-- **`main/muse_glue.c`:** routes the `>gemini_key=` and `>xai_key=` serial commands.
-- **`devices/sdkconfig.muse-m5stack-stopwatch`:**
-  - `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y`. Google's servers present GTS Root R4
-    cross-signed by GlobalSign, and without this option the watch rejects the certificate.
-  - `CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y`, for resumed TLS sessions.
-
-**Shorter, spoken-style replies.** Every voice note carries an instruction in its `message`
-field: answer in one to three short spoken sentences, with no lists, headings, emoji or markdown.
-It's `MUSE_VOICE_NOTE_STYLE` in `components/muse/muse_chat_priv.h`. The Muse app shows the
-instruction next to each voice message from the watch. Muse mostly follows it, but a question that
-asks for "three facts" still gets three.
-
-**Plain speech, whatever the format.** Muse still sometimes numbers its answers despite the
-instruction, so the watch cleans the text before speaking it (`speakable()` in
-`muse_chat_session.cpp`):
-
-- List numbers ("1.", "2)") and bullets ("-", "*", "•") at the start of a line are dropped.
-- Markdown marks (`*`, `_`, backticks, `#`) and emoji are removed.
-- Dashes become short pauses.
-
-The screen captions still show Muse's text as written.
-
-**Ready on wake.** Pressing red to wake the watch opens the Gemini connection straight away. If
-Wi-Fi is still rejoining after a nap, the watch waits up to 10 s for it. The handshake is then done
-before you press talk. A resumed session took 54 ms, against about 2 s for a full handshake.
-
-**Measured latency** (Oct 22, 2026, times after letting go of the talk button):
-
-| | Before | After |
-| --- | --- | --- |
-| Muse's text arrives → first sound | 3.3 to 3.8 s | 1.0 to 1.5 s |
-| Gemini, until its first audio | about 1.0 s | about 1.0 s, whatever the text length |
-| Long replies | silent until the whole reply arrived | start after the first sentence |
-
-Most of the remaining wait is Muse thinking (2 to 6 s after it receives the voice note), which
-happens on Muse's server.
-
 ### Avatar
 
 The avatar is a toy astronaut (`avatar/character/astronaut.jpg`) played as video clips, one per
@@ -282,8 +175,7 @@ state. `avatar/character/muse_pixel.c` replaces the SDK's pixel renderer behind 
 - **Clips:** `avatar/character/clips/` holds the `.mp4`s (16:9, the character centred on black),
   made from the prompts in `avatar/character/ANIMATION_PROMPTS.md`: all but wake and error start
   and end on one neutral front pose, so any clip cuts into any other. Listening is also the idle
-  loop; every two loops of it while idle, bubbles or juggling plays once, in turn. While Muse
-  works on a question in a conversation, a nod, then checking (a wrist tap). Speaking, thinking,
+  loop; every two loops of it while idle, bubbles or juggling plays once, in turn. Speaking, thinking,
   happy (`[face-joy]`, a hop), sad (a head shake) and goodbye (a wave into sleep, cut at 3.8 s to
   hold asleep) as before. One clip changing into another goes through a poof: a white ring
   flashing out from the character with eight sparkles over 0.3 s, over the three-frame fade
@@ -458,213 +350,34 @@ settings pages.
   the committed fallback, with the original "A7·22·10·K" note. By hand:
   `python3 avatar/make_tape.py FONTS_DIR --note "#28·23·10"`.
 
-### Talking: live conversations with Grok and Muse
+### Talking: calls with Muse
 
-The board file sets `.live_talk = true` (with `.conversation_talk`), so a long press on blue opens
-a spoken conversation with xAI's live voice (`wss://api.x.ai/v1/realtime`, `muse_live.c`) rather
-than sending voice notes to Muse. It uses the xAI key already stored for speech (`>xai_key=...`);
-without one the watch says "SET AN XAI KEY". It connects only for the conversation.
-
-- **Grok talks; Muse does the rest.** Grok (voice `iris`, your Muse persona, never mentioning
-  the device; if asked, it's Charm) answers only small talk and simple facts a quick web search
-  answers. Everything else goes to Muse (Mobot, your agent in Muse, with its connectors: calendar
-  and tasks, email and messages, documents, the home's Hue lights, health, money, shopping,
-  travel, music and social, research, family logistics, projects and goals) with its `ask_muse`
-  tool, as a typed Muse turn, with your exact words, names, dates and constraints, and never
-  passwords, card numbers or codes; Muse asks you before it sends, buys, books or deletes. Muse's
-  answer, once the conversation is quiet, plays its faces as reactions and is read out word for
-  word in Grok's voice (`force_message`), after Grok says "Let me check." A long answer (research,
-  a list) is briefed first: its first sentences, about 200 characters, and "The full answer is in
-  your Muse app." Grok never asks whether there's anything else afterwards: when you're done you
-  say so, and the conversation ends on its own. Grok shows faces itself with `set_mood` when a
-  reply has a clear feeling.
-- **Muse's slow answers** are handed off, as on Mobot: if Muse hasn't answered in 8 s, the voice
-  says Muse is on it and will let you know, and the conversation needn't wait (it ends on quiet or
-  a goodbye as usual; the question goes on in the background for up to 10 minutes, Muse's bubble
-  spinning on the idle face meanwhile, and Charm keeps its Wi-Fi dozing rather than resting). When
-  the answer comes: in a conversation that's on, the voice says it ("Muse got back to you. ..."); with
-  none, Charm wakes its screen, chimes, shows Muse's bubble and reads it out in the voice's text to
-  speech (xAI's, or Gemini's) with paged captions, and a click stops it. While a question is out,
-  another for Muse is told to wait a moment. Once Muse has answered, though, a new question goes
-  straight to Muse even if that answer is still waiting to be said: the new answer is held and
-  said after it, so a question asked just as a late answer arrives isn't lost. `>live_handoff_ms=500` makes the hand-off quick for
-  tests (`scripts/e2e_live.py --handoff`).
-- **Tricks:** ask for something fun ("blow some bubbles", "juggle", "wave", "do a trick") and the
-  voice does it itself with `do_trick` (never Muse): the character blows bubbles (6 s), juggles
-  planets (8 s) or waves, once through, while the voice says a playful line. Unlike a face, a trick
-  isn't cut short when the conversation goes back to listening. The log says `trick: bubbles`.
-- **What Grok knows about you:** a short profile (name, city, people, projects, how you like
-  answers) and your timezone, kept in NVS. After a conversation, if it's missing or a day old,
-  the watch quietly asks Muse for it again (a typed turn you'll see in Muse's history). Grok gets
-  it at the start of each conversation, with the local date and time (from xAI's `Date` header:
-  the watch has no clock). `>profile?` prints it, `>profile!` asks Muse for it again (the old one
-  stays in use until the new one comes), `>profile=...` sets your own (never replaced; first lines
-  `TZ: <POSIX TZ>` and `PLACE: City, Region, CC` set the timezone and place), and `>profile=`
-  forgets it, place included, until Muse is next asked.
-- **Who's answering:** Grok's, Gemini's or Muse's logo (20 px, `avatar/icons`, made by
-  `avatar/make_icons.py` and copied in by `build.sh`) in a 60 px soap bubble at 3 o'clock, 20 px
-  in from the screen's edge (about a Pixel Watch app's margin; at 24 the astronaut's happy hop
-  would touch it), bobbing gently while it's out (6 px, 3.2 s a bob), while that one answers, and Muse's while Muse is working on a question
-  (a spinner runs round the bubble's rim while we wait). The bubble blows up in 0.2 s; when
-  nobody has been answering for 0.15 s it bursts: the logo goes, the bubble swells and fades,
-  and eight droplets fly out, over 0.3 s (`bubble_tick()` in `muse_ui.c`).
-- **Turns** end by xAI's voice detection. Every 20 ms the voice task plays a chunk of the reply
-  and reads one from the mic; the mic streams to xAI except while the speaker plays and for
-  300 ms after. While it listens, only a voice near Charm goes through (`muse_near.c`, from
-  Mobot's NearVoice): 6 dB over the room's noise as it's followed (10 dB in a loud room) and at
-  least −50 dBFS, with the 300 ms before it and held 600 ms through pauses; people talking across
-  the room, which xAI's voice detection would take for a turn, go as silence. The room has a
-  floor, so a mic starting on digital silence can't drag it to nothing.
-- **On the wire** (following xAI's Voice Agent guide): audio goes both ways as binary WebSocket
-  frames, no base64. The mic goes up as 8 kHz G.711 mu-law (11 KB/s): the watch's 2.4 GHz upload
-  can fall to about 10 KB/s, under the 43 KB/s base64 16 kHz PCM needs. Replies come down as
-  16 kHz PCM, 2 dB quieter than sent (Gemini's, hotter, 6 dB) before the speaker's chain
-  (`muse_audio.c`, `CONFIG_MUSE_SPEAKER_BOOST_DB` boards): a 250 Hz low cut (the small speaker
-  can't play a voice's lows, which only eat its headroom), +12 dB, and a 3 ms look-ahead limiter
-  at −1 dBFS whose gain eases down before a peak and back over 100 ms. The one before it jumped
-  its gain to each peak a sample at a time, and loud words crackled. Voice > Speaker boost picks the
-  boost: High (+12 dB) limited Gemini's voice 5-9 dB and clicked on Charm's small speaker (its samples
-  were clean: the speaker, driven that hard); Medium (+9 dB, the default) limits it 3 dB less; Off
-  drops the gain, the low cut, the boost and the limiter, and the voice goes to the SDK's speaker path
-  as it came, clean but quiet. The
-  reply's log line counts the speaker's DMA underruns (silence played because nothing new was
-  written); one at a reply's edge is normal. When the network falls
-  behind and a reply runs dry, its last chunk eases out over 4 ms and the next eases back in,
-  rather than clicking into silence and out again. A reply plays once 200 ms of it is buffered;
-  after one has run dry, the next replies in that conversation buffer 200 ms more first, up to
-  600 ms. `reasoning.effort` stays at xAI's default (with `none` Grok said its tool calls out
-  loud), and transcription gets an English hint and key terms. Up to 4 s of mic is kept while connecting; later, more than 1 s behind is dropped.
-  The log shows `mic to xAI: 21.0s so far (0.0s dropped behind)` every 5 s and any send over
-  250 ms.
-- **Talking over a reply** (barge-in): with no echo canceller on the board, `muse_echo.c` learns
-  how loud the speaker comes back in the mic from the first 500 ms of each reply, against what
-  actually left the speaker (after its boost and limiter, which cuts loud words up to 8 dB: the
-  level before it put the echo 15 dB off), and 200 ms of mic 10 dB over that may be a voice. A mic
-  chunk that clips (samples at full scale) while the speaker plays is the speaker overloading it,
-  learnt as echo and never a voice; a loud voice that doesn't clip still is. The reply is
-  ducked 12 dB and the mic goes to xAI for 1.5 s: if xAI's voice detection hears speech, Grok
-  stops (xAI cancels it itself); if not, it was a noise, the reply goes on and that audio is
-  discarded. The log says `maybe a barge-in`, then `barge-in: xAI heard you` or
-  `not a barge-in: xAI heard no speech`, and after each reply how loud the mic heard the speaker.
-- **Live facts:** the weather, news, sports and anything current go to the voice's own web
-  search (xAI's `web_search`, Gemini's Google Search), located at your city from the profile's
-  `PLACE:` line: about a second, against Muse's five to fifteen.
-- **On screen:** only listening or speaking, never a waiting state or dots (the mic is open the
-  whole time), and no lit ring (one that followed the voice redrew the whole screen at every
-  step and halved the frame rate). While it listens, a yellow arc on the rim at 6 o'clock follows
-  your voice: 14° in silence, growing to 90° for a loud voice (LVGL redraws only its moving ends).
-  Its level is the voice over the room's noise, averaged over 100 ms rather than each 20 ms chunk
-  (which spiked on every syllable), and it moves like a critically damped spring, settling in
-  0.25 s growing and 0.5 s falling, so it never jerks and the room leaves it still (as Mobot's arc
-  does). It's on the face, so it slides off with it to settings; the bubble just goes.
-  Captions show the reply a page at a time: three lines of about 22 letters (that low, the round
-  screen is narrow), the whole page being spoken shown at once and kept until the speech reaches
-  the next, a page ending at a sentence's end where one falls at least a quarter of the way in,
-  rather than the last lines moving on with every word. The last words stay 2.5 s after the reply
-  (or after a barge-in cuts it), then go. They're left-aligned a little above the arc on their
-  scrim over the full-size character. The voice's logo is in its bubble at 3 o'clock.
-- **A click** while it speaks stops the reply and the conversation goes on; while it listens,
-  a click ends the conversation. The top-left button (the speaker) says "SPEAKER ON/OFF"
-  mid-conversation too: with it off you hear nothing.
-- **It ends** on a click; when you say goodbye or you're clearly done (the voice says goodbye and
-  calls `end_conversation`; it closes once that's heard, or 6 s after the call if no goodbye
-  comes); with nobody talking, nothing playing and nothing waiting on the voice or Muse for 5 s
-  after the press (7 s once there's been a reply: time to think); or if the connection fails,
-  whose reason stays up ("CAN'T REACH XAI", "LOST GEMINI"...). Someone talking by the mic (12 dB
-  over the room it learns) keeps it open too, the voice's word that it heard you coming late, but
-  for no more than 30 s past the voice's last sign. The voice's own detection marks you talking from
-  the first word: xAI's `speech_started`, and Gemini's `voiceActivity` (`ACTIVITY_START` to
-  `ACTIVITY_END`). Before Gemini's was read, a question longer than the 15 s hold then was cut off,
-  the mic closing as you talked. Muse's answer gets up to 20 s to start being
-  read, after which it's given up (it would hold the conversation open); talking over it, or a
-  click, drops it at once, and on xAI a click before a reply has started cancels it there too. The screen doesn't sleep during a conversation, and its 30 s sleep starts from the end.
-- **Connecting:** a first TLS handshake with xAI or Google takes 5-8 s on the watch, a resumed
-  one a few hundred ms, so the watch does one in the background once Wi-Fi is up, on waking and
-  on a talk press (`muse_live_warm()`; no session, nothing billed).
-- **The profile** is asked of Muse two quiet minutes after a conversation (put off by any that
-  starts meanwhile): Muse takes one request at a time, and a question asked while the profile
-  was coming waited behind it.
-- **Two live voices:** xAI's Grok (the default) or Google's Gemini Live
-  (`gemini-4-live`, voice Leda; its tool calls are set to BLOCKING so a turn waits for Muse, as 3.1 did), chosen in Settings > Voice or over serial with
-  `>live_provider=gemini` or `>live_provider=xai` (from the next conversation; `>live_provider?`
-  says which) and kept in NVS. Gemini uses the stored Gemini
-  key (`>gemini_key=...`). It costs about a sixth as much a minute (Google bills audio streamed,
-  about $0.005/min in and $0.018/min out; xAI bills $0.08 for every minute a session is open).
-  The differences:
-  - Audio goes up as base64 8 kHz PCM in JSON (Gemini has no binary or mu-law input) and comes
-    down at 24 kHz, resampled to 16 kHz on the watch (`muse_resample.c`). Its filter is a 96-tap
-    low-pass (flat to 6 kHz, 56 dB down by 8.5 kHz). The first, a [1 2 1]/4 one, let Gemini's highs
-    over 8 kHz (its s, t and ch) fold back into 4-8 kHz, as loud as the speech in bursts: on the
-    speaker, after its +12 dB, a crackle. xAI's voice comes at 16 kHz and never had it.
-  - There's no verbatim speech, so Muse's answer goes back as the tool's result with a note to
-    say it word for word.
-  - It searches with Google Search, and its logo is Gemini's star.
-  - It can't be interrupted by voice. With the speaker coming back 10 dB over a voice in this
-    mic, it heard and believed its own words. A click stops its reply instead (with either
-    voice: a click while it listens still ends the conversation).
-  - It followed the routing less well, so for it the instructions call it Muse itself and the
-    tool `assistant_request`; and the watch answers a call that's only small talk ("hi, how are
-    you?") itself (`small_talk()`: a greeting cue and nothing of substance left), sparing Muse.
-  - Its tool calls block, so it can't say "Let me check" first (it would come after the answer);
-    it says nothing, and the logo's spinner shows the wait. It sometimes ends its turn on Muse's
-    answer without saying it: then the watch nudges it once with a short text turn (or after 8 s
-    of nothing at all from it: a nudge while it's still working on a long answer would cut it off).
-- **Testing it end to end:** `uv run --no-project --with pyserial python scripts/e2e_live.py
-  [PORT]`, with Charm idle, drives a conversation over serial: presses talk, speaks a question
-  (`say` audio fed where the mic goes, `>mic=<base64 PCM>`) and checks the log for Muse's answer
-  and its read-out and a spoken goodbye. That's the quick check (about 40 s on the current voice;
-  `--provider` picks the other): every conversation is a paid live session, so it's the default.
-  `--all` runs everything on both voices (about 13 min, for a commit): typed questions
-  (`>live_ask=...`) too, small talk, the weather, Muse questions and their read-out, a home
-  question, a trick (bubbles, not sent to Muse), a click over a reply, a goodbye, silence, and
-  Muse straight after a reboot, plus no stuck loop, no errors and internal RAM never running out.
-- Muse's late answers (after the conversation ended) and spoken replies use the voice picked on the
-  Voice page; xAI's stands in only without a Gemini key. `>live_announce=<text>` reads one out as if
-  Muse just got back (the log says `speaking with Gemini's voice` or `xAI's`).
-- The protocol and instructions are the live-voice prototype's (`prototype/live-voice/orchestrator.js`,
-  branch `live-voice-prototype`), which the simulator keeps matching. `tests/test_muse_echo.py`
-  feeds the echo gate a reply's echo, a voice over it and the StopWatch's loud speaker;
-  `tests/test_muse_near.py` feeds the near-voice gate a room, talk across it, a voice at arm's
-  length and a mic starting on silence.
-
-### Talking: hands-free voice notes (without live_talk)
-
-With `.conversation_talk` and no `.live_talk`, the blue button starts a hands-free conversation of
-voice notes to Muse (`converse()` in `muse_voice.c`):
-
-```
- idle ──long press (0.5 s)──► listening ──you speak, then 0.9 s quiet──► thinking ──► speaking
-  ▲                               ▲                                                     │
-  │                               └───────────────────── the reply ends ───────────────┘
-  └── a click (listening or speaking), or nobody speaks: 5 s after the press, 4 s after a reply
-```
-
-- **Each turn ends when you go quiet,** whether or not you're still holding the button.
-  `muse_vad.c` learns the room's level from the 320 ms pre-roll and keeps following it (down at
-  once, up at 5 dB a second, and across turns): speech is 60 ms at 12 dB over it (and at least
-  −48 dBFS), and 0.9 s at under 6 dB over it ends the turn. The log says why each turn ended:
-  `hands-free turn: quiet after speech after 3.2s, room -55 dBFS`.
-- **The next turn starts after the reply,** skipping 200 ms of the speaker's own tail. The ring
-  follows your voice and the yellow dot shows while it listens.
-- **A reply can't hang:** if speech stops arriving for 10 s while xAI still says it's speaking
-  (`REPLY_STALL_US`), the watch ends the reply and the conversation and goes idle, logging
-  `reply stalled`. While it speaks it logs `reply: Ns played` every 3 s, and xAI's worker logs
-  `reply buffer full` if its 16 s buffer stays full for 2 s.
-- **It ends** when a turn hears nobody (5 s after the long press, 7 s after a reply: nothing is
-  sent), on a click of blue while it listens or speaks (a click stops the reply too), or when a
-  note fails or is saved for later, whose caption stays up. A click while idle only says
-  "Hold to talk": on boards with the pairing arrow (`.pair_arrow`), the arrow points at the
-  button with those words for 3 s; elsewhere, as a caption.
-- `LONG_PRESS_MS`, `FIRST_QUIET_MS` and `CONVERSATION_QUIET_MS` in `muse_voice.c`, and the
-  `MUSE_VAD_*` levels in `muse_vad.h`, are the numbers to tune. `tests/test_muse_vad.py` feeds the
-  detector speech, a loud fan, a louder room and a single click.
-- The live-voice web prototype (`prototype/live-voice`, branch `live-voice-prototype`) has the same
-  flow, with xAI's voice detection in place of `muse_vad.c`.
+- **A long press of blue** (0.5 s, with a buzz) calls Muse over the SDK's live voice call
+  (`muse_voice_call.cpp`, turned on by `CONFIG_MUSE_REALTIME_VOICE=y` in
+  `devices/sdkconfig.muse-m5stack-stopwatch`). It says "Connecting to Muse..." and goes live in
+  about a second; then you talk and Muse answers in its own voice. A click only shows the hint.
+- **It ends** on a press of blue or yellow, when Muse ends it, or after 45 s with nothing said or
+  played (`MUSE_REALTIME_VOICE_IDLE_S`), 15 minutes at most.
+- **Turn taking:** the board has no echo canceller, so the call is half duplex: the mic is shut
+  while Muse is talking and for 0.3 s after, and you talk when it's done.
+- **On screen:** what Muse heard, then its words as it says them. They go 2 s after its voice stops
+  (`CALL_WORDS_LINGER_US` in `muse_voice.c`); a shorter pause between its sentences keeps them.
+- **Speaker boost** (Settings > Speaker boost): Off, Medium (+9 dB, the default) or High (+12 dB).
+  Muse's voice goes through a 250 Hz low cut, that boost and a 3 ms look-ahead limiter at
+  -1 dBFS (`muse_audio_write_chained`). High clicks on loud words through the small speaker.
+- **Charm's buttons stay as they are:** the SDK's StopWatch call swaps talk to yellow; Charm keeps
+  blue (the board's `talk_button`), and the Sound page's "Voice notes" switch is hidden, since a
+  long press is always a call.
+- **Testing it end to end:** `uv run --no-project --with pyserial python scripts/e2e_call.py
+  [PORT]` makes one call (about 40 s): the long press calls Muse, the call goes live, a press hangs
+  up, no audio is dropped, RAM holds and the log has no errors. `--all` adds a click (no call) and
+  a call straight after a reboot. Speech can't be fed into a call over serial, so what Muse hears
+  and says is for a person to check. The log is in `/tmp/e2e_call.log`.
 
 ### Wake
 
 The board file sets `.power_wakes_only = true`. While asleep, touch and the yellow button are
-ignored. Red wakes the watch. Holding blue for 0.3 s wakes it and starts a conversation, and a
+ignored. Red wakes the watch. Holding blue for 0.3 s wakes it and calls Muse, and a
 shorter click is ignored (`HOLD_WAKE_MS` in `muse_input.c`). A pairing prompt or an image from Muse still wakes the
 screen.
 
@@ -679,7 +392,7 @@ stopwatch-muse-gadget/
 │   ├── build.sh          # clone pinned SDK, apply patches + avatar, build stopwatch firmware
 │   └── flash.sh          # factory backup + flash + avatar clips
 ├── patches/
-│   └── 0001-stopwatch-customizations.patch   # speech, screen, battery, wake
+│   └── 0001-stopwatch-customizations.patch   # calls, screen, battery, wake
 ├── avatar/
 │   ├── character/        # the default avatar: the astronaut as video clips
 │   │   ├── muse_pixel.c  # the clip player (stands in for the pixel renderer)
@@ -706,7 +419,7 @@ stopwatch-muse-gadget/
 │   ├── plan.md           # project plan and status
 │   ├── internal-ram.md   # where the StopWatch's internal RAM goes, and the fixes that won it back
 │   ├── infra.md          # build, flash and test infrastructure to improve, ranked
-│   └── token.md          # SDK token, Gemini and xAI keys: how to set them, never-commit rules
+│   └── token.md          # the SDK token: how to set it, never-commit rules
 └── backups/              # factory flash backup (gitignored)
 ```
 
@@ -743,11 +456,10 @@ commit in `scripts/lib/common.sh`, reset the SDK checkout clean, apply the merge
 save it with `save-patch.sh`. Upstream's own README names the ESP-IDF release it needs (v6.0.3 from
 `1ed2f5a`): `build.sh`, `flash.sh` and `install-idf.sh` all pin that version.
 
-What changed for Charm with `1ed2f5a`: talk stays on blue (upstream swaps the keys only with
-`CONFIG_MUSE_REALTIME_VOICE`, which stays off), and upstream's realtime voice, wake word, BLE
-gadget audio and its v1.0 home screen stay off. New from upstream: a short haptic buzz when a hold
-passes the talk threshold (Settings, Haptics; the live voice gets silence while it buzzes, or xAI
-took the motor for a word and cancelled its first reply), a Display page with a text size (Charm starts at
+What changed for Charm with `1ed2f5a`: talk stays on blue, and upstream's wake word, BLE gadget
+audio and its v1.0 home screen stay off. Upstream's realtime voice call is on since Dec 6, 2026: it
+is how Charm talks to Muse (see Talking). New from upstream: a short haptic buzz when a hold
+passes the talk threshold (Settings, Haptics), a Display page with a text size (Charm starts at
 Medium, Montserrat 20, its old reply size), and voice notes that carry the gadget's `node_id`.
 Upstream's red mic ring (along the screen's edge whenever the mic captures) is off on Charm: the
 board's `no_mic_ring` leaves it unpainted, while capture is still tracked (it keeps the screen
@@ -759,10 +471,8 @@ awake).
   automatically (`backups/stopwatch-factory-<date>.bin` + `.sha256`), but verify it against the chip
   (step 3) and copy the backup somewhere safe (not just the repo, and definitely not an
   unencrypted external drive). `*.bin` files are gitignored on purpose.
-- **Keys never go into git.** That covers the SDK token and the Gemini key, in files, commit
-  messages and pasted logs, even though this repo is private. See `docs/token.md`.
-- **The Gemini key is stored on the watch unencrypted.** Anyone holding the watch could read it off
-  the flash. Use a key you can revoke, on a project with a spending limit.
+- **Keys never go into git.** That covers the SDK token, in files, commit messages and pasted
+  logs, even though this repo is private. See `docs/token.md`.
 - **Pair only on trusted Wi-Fi.** Your home network, not café or hotel networks. The Muse app pairs
   the gadget in developer mode over the same network.
 - **NVS encryption is deferred.** Enabling it can burn ESP32-S3 eFuses, which is irreversible, so
@@ -776,12 +486,6 @@ awake).
   shows up as `/dev/cu.usbmodem*` (note the `cu.` prefix). If it still doesn't appear, try another
   USB-C cable: charge-only cables have no data lines.
 - **Token warning at build time:** expected. The build succeeds without a token.
-- **Replies show as text but aren't spoken:**
-  - **Speaker setting:** check that the screen says **SPEAKER ON** (yellow button).
-  - **Gemini key:** check that the key is set (`>gemini_key=...` answers `@gemini_key ok`).
-  - **Serial log:** read it for `muse_gemini_tts` lines. `HTTP 4xx` means a bad key, quota or model
-    name. `Failed to verify certificate` means the cross-signed option is missing from the build's
-    `sdkconfig`. Delete `build-muse-m5stack-stopwatch/` and rebuild.
 - **No sound at all:** change the volume in Settings. If you hear the beep, the speaker works.
 - **Patch doesn't apply:** the SDK checkout has local edits. Follow the commands `build.sh` prints,
   or delete `~/Library/Caches/stopwatch-muse-gadget/muse-gadget-sdk` and rebuild.

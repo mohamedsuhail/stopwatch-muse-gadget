@@ -1,16 +1,8 @@
-# SDK token and Gemini API key
+# SDK token
 
-This firmware uses two secrets. Neither belongs in git.
-
-| Secret | What it's for | Needed to build? | How it gets onto the watch |
-| --- | --- | --- | --- |
-| Muse Gadget SDK token | Pairing and working with the Muse app | No | `>sdk_token=...` over serial, or menuconfig |
-| Gemini API key | Spoken replies (Gemini TTS) | No | `>gemini_key=...` over serial only |
-| xAI API key | Spoken replies (xAI TTS, used instead of Gemini when set) | No | `>xai_key=...` over serial only |
-
-Most of this page covers the SDK token. The Gemini key has
-[its own section](#gemini-api-key-spoken-replies) below. The never-commit checklist and the leak
-steps apply to both.
+This firmware uses one secret, the Muse Gadget SDK token, for pairing and working with the Muse
+app. It doesn't belong in git. (Charm once also held a Gemini and an xAI key, for spoken replies
+and live voices; both went with those features on Dec 6, 2026.)
 
 The firmware needs a Muse Gadget SDK token to work with the Muse app.
 
@@ -120,75 +112,6 @@ A token stored over serial always wins over the one in the firmware. Consequence
   predates any token, but any later `read-flash` dump will include it. Treat those dumps like the
   token itself.
 
-## Gemini API key (spoken replies)
-
-The firmware in this repo speaks Muse's replies through Gemini TTS
-(`patches/0001-stopwatch-customizations.patch`, `muse_gemini_tts.c`). Without a key, replies stay
-text captions.
-
-### Getting a key
-
-Create one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey), signed into your
-own Google account. Put the project on a spending limit, and use a key you can revoke. It sits on
-the watch unencrypted, since NVS encryption is deferred, so anyone holding the watch could read it.
-
-### Setting it
-
-There's no menuconfig path: the key is only ever set over serial and stored in the watch's NVS
-(namespace `muse_tts`, key `gemini_key`). It never enters the build tree or a firmware image, and
-it survives reflashing.
-
-1. Open a serial monitor, as in Path A above, or run
-   `python -m serial.tools.miniterm --eol LF PORT 115200`.
-2. Type this line and press Enter:
-
-   ```
-   >gemini_key=YOUR_KEY
-   ```
-
-3. The watch answers `@gemini_key ok`. No restart is needed. The next reply is spoken.
-
-Other answers:
-
-- **`@gemini_key error invalid`:** the key is shorter than 20 characters, or has characters other
-  than letters, digits, `-`, `_` and `.`.
-- **`@gemini_key error storage`:** NVS couldn't save it. Try again, and check the serial log.
-
-To remove it, send `>gemini_key=` with nothing after it. The watch answers `@gemini_key cleared`,
-and replies go back to captions.
-
-The firmware never logs the key. Its log only says `Gemini key stored` or `Gemini key cleared`.
-
-### Keeping a copy on your Mac
-
-To test the API from the Mac, or to resend the key after erasing the flash, keep a copy outside the
-repo. This prompt doesn't echo what you type, and nothing lands in shell history:
-
-```bash
-mkdir -p ~/.config/stopwatch && read -rs "?Gemini API key: " k && printf %s "$k" > ~/.config/stopwatch/gemini_key && chmod 600 ~/.config/stopwatch/gemini_key && unset k
-```
-
-Scripts read it with `$(cat ~/.config/stopwatch/gemini_key)`. Don't `echo` it or paste it into
-chats, issues or logs.
-
-## xAI API key (spoken replies, no daily cap)
-
-With an xAI key stored, the watch speaks replies through xAI's text to speech
-(`muse_xai_tts.c`) instead of Gemini. Create one at [console.x.ai](https://console.x.ai); it needs
-prepaid credit. It works exactly like the Gemini key:
-
-```
->xai_key=YOUR_KEY
-```
-
-- The watch answers `@xai_key ok`, or `@xai_key error invalid` / `@xai_key error storage` as above.
-- It's kept in NVS (namespace `muse_tts`, key `xai_key`), unencrypted, and never logged.
-- `>xai_key=` with nothing after it answers `@xai_key cleared`, and replies go back to Gemini.
-- A refused key or empty balance shows in the serial log as `muse_xai_tts: HTTP 4xx: ...`.
-
-The same never-commit rules apply. Keep a copy at `~/.config/stopwatch/xai_key` with the prompt
-above (change the file name), and check commits against it too.
-
 ## Never-commit checklist
 
 Before every commit:
@@ -230,4 +153,4 @@ a shared log:
    the token, or AI Studio / Google Cloud console for the Gemini key.
 2. Remove it from history. Deleting it in a new commit is not enough, since the old commit still
    contains it. Rewrite history (for example with `git filter-repo`) and force-push.
-3. Set the new token on the device over serial (Path A), or the new key with `>gemini_key=...`.
+3. Set the new token on the device over serial (Path A). (A Gemini or xAI key is no longer used: revoke it, nothing to set.)
