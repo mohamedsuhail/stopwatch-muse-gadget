@@ -3867,7 +3867,7 @@ index abfd824..d29353c 100644
  }
  
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index c2e6c38..10765be 100644
+index c2e6c38..16ebecd 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
 @@ -736,6 +736,40 @@ static int release_vs(int64_t until)
@@ -3943,7 +3943,24 @@ index c2e6c38..10765be 100644
          /* level also animates the mouth; only LISTENING displays the meter.
           * Clear before changing modes so speaker level cannot cross into it. */
          if (muse_voice_call_view() != view) muse_state_set_level(0);
-@@ -2707,6 +2752,33 @@ static void voice_task(void *arg)
+@@ -2211,7 +2256,15 @@ static void run_call(bool ptt, size_t waking_chunks)
+ #endif
+     muse_state_set_level(0);
+     s_monitor_db = -100.0f;
+-    if (!atomic_load(&s_shutdown)) go_idle(ended && text[0] ? text : "Call ended");
++    if (!atomic_load(&s_shutdown)) {
++        const char *why = ended && text[0] ? text : "Call ended";
++        if (muse_board->conversation_talk) {
++            go_idle("");
++            muse_state_set_hint(why);   /* Charm: said for a moment, then gone (MUSE_HINT_MS) */
++        } else {
++            go_idle(why);
++        }
++    }
+     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
+     atomic_store(&s_ptt_call, false);
+ }
+@@ -2707,6 +2760,33 @@ static void voice_task(void *arg)
              wake = ev.wake;
              synthetic = ev_synthetic(&ev);
          }

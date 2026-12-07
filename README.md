@@ -357,7 +357,8 @@ settings pages.
   `devices/sdkconfig.muse-m5stack-stopwatch`). It says "Connecting to Muse..." and goes live in
   about a second; then you talk and Muse answers in its own voice. A click only shows the hint.
 - **It ends** on a press of blue or yellow, when Muse ends it, or after 45 s with nothing said or
-  played (`MUSE_REALTIME_VOICE_IDLE_S`), 15 minutes at most.
+  played (`MUSE_REALTIME_VOICE_IDLE_S`), 15 minutes at most. Why it ended ("Call ended", "Muse
+  ended the call") shows for 5 s, then goes.
 - **Turn taking:** the board has no echo canceller, so the call is half duplex: the mic is shut
   while Muse is talking and for 0.3 s after, and you talk when it's done.
 - **On screen:** what Muse heard, then its words as it says them. They go 2 s after its voice stops
